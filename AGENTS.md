@@ -6,9 +6,10 @@
 ## 0. 当前状态
 
 - 需求基线已从原始 v1.0 修订为 **v1.1**；原桌面 `DOC` 文件夹的两份文档保留未改。
-- 代码、测试、文档已复制到桌面 `C:\Users\73689\Desktop\agent-platform`，工作区 `C:\Users\73689\Documents\deepseek-harness\default-workspace\agent-platform` 保留开发副本。**改代码时确认当前在改哪一份，并同步另一份。**
+- 代码、测试、文档已复制到桌面 `C:\Users\73689\Desktop\agent-platform`，工作区 `C:\Users\73689\Documents\deepseek-harness\default-workspace\agent-platform` 保留开发副本。**改代码时确认当前在改哪一份，并同步另一份。Git 仓库目前在工作区副本，桌面交付副本因 Windows 拒绝 `git.exe` 写入 `.git` 锁文件而不含 `.git`；提交前把桌面副本的改动同步到工作区。**
 - 本地 Mock 模式已跑通；**24 个测试在真实 PostgreSQL 16.16 上全部通过**；所有 package/app 的 TypeScript 构建和 Web Vite 构建通过。
 - **生产三机已部署并验收（2026-12-29）**：<https://xpeach.top>，当前为 mock provider；入口、拓扑、防火墙、账号凭据位置、运维命令和验收记录见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。
+- **GitHub 私有仓库与 CI/CD 已建立**：<https://github.com/K1otoko/agent-platform>，`main` 分支推送触发 `.github/workflows/ci-cd.yml`（校验通过后执行机 → 核心机 → 网关）。Actions 唯一 Secret 为 `DEPLOY_SSH_PRIVATE_KEY`，只用于 SSH 到三台服务器；PR 不部署。
 
 ## 1. 不可违反的设计约束
 
@@ -88,6 +89,8 @@ $pnpm = 'C:\Users\73689\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\pnpm\
 & $node $pnpm build          # 若 pnpm 子进程被沙箱限制，改用下面的直接 tsc 方式
 ```
 
+Git 使用便携版 `C:\Users\73689\Documents\deepseek-harness\default-workspace\.tools\git\cmd\git.exe`；仓库的用户名/邮箱已配置为 `Kotoko` / `151961235+K1otoko@users.noreply.github.com`。不要把这个 `.tools` 目录提交进仓库。
+
 常规环境直接：
 
 ```bash
@@ -127,6 +130,7 @@ pnpm test
 - 云防火墙本次在腾讯轻量控制台新增了核心机 TCP 3000 的四条来源规则、执行机 TCP 8080 的两条来源规则；阿里云安全组原有 22/80/443 未改。执行机原有“TCP 5432 对 0.0.0.0/0 允许”的规则**保留未删**（UFW 拦截且无监听器，建议确认后清理）；核心机原有 80/443 放行也建议复核。
 - 两台腾讯云主机已配置 Docker Hub 内网镜像 `https://mirror.ccs.tencentyun.com`；npm 使用 npmmirror。Playwright 镜像大文件易在 30 秒读超时处重试，执行机已缓存三个官方压缩包于 `/opt/agent-platform/playwright-mirror`（约 342 MB）；镜像重建时临时本地源方法见部署手册，构建后必须停掉临时源并删除 UFW 临时放行。
 - 内部网关→核心→MCP 的链路是公网 IP 上 HTTP + 来源白名单，未启用 TLS/mTLS；在加私有网络或链路加密前不要扩大白名单。事件总线在进程内，orchestrator 重启会丢失未完成的 SSE trace。
+- **自动部署**：push 到 `main` 或手动运行 Actions workflow `CI and deploy`。流水线顺序固定为 verify（安装、全量构建、24 项测试、上传 Web artifact）→ deploy-exec（更新源码、构建并启动 MCP、真实浏览器自检）→ deploy-core（更新源码、迁移/启动并检查内部健康）→ deploy-gateway（下载 Web artifact、校验/更新 nginx、原子切换静态目录、公网 HTTPS 检查）。PR 只运行 verify；只有 main 才可部署。改动服务器 IP 时同时更新 `.github/ssh_known_hosts` 和三个 deploy 脚本以及云防火墙。
 
 ## 6. 开发注意事项（踩过的坑）
 
@@ -148,6 +152,7 @@ pnpm test
 - **pnpm 11 构建配置**：`pnpm-workspace.yaml` 必须使用 `allowBuilds` 映射（旧的 `onlyBuiltDependencies` 在 pnpm 11 被忽略）；Linux Docker 额外需要 `'@embedded-postgres/linux-x64': true`，否则 `pnpm install --frozen-lockfile` 报 `ERR_PNPM_IGNORED_BUILDS`。Dockerfile 显式传 `--registry`，不要只依赖大写 npm 环境变量。
 - **云主机 NAT 与 Docker 发布**：腾讯云主机的公网 IP 不在本机网卡上，`ports: "${CORE_BIND_IP}:..."` 不能填公网 IP（会 bind 失败）；当前用 `0.0.0.0` 发布并靠云防火墙 + `DOCKER-USER` 限制。内网地址随实例可能变化（当前核心 `10.2.0.16`、执行 `10.2.4.9`），换实例/重建后要同步更新防火墙脚本与云规则。
 - **构建下载**：Docker Hub 在腾讯云直连超时，需配置 registry mirror；Playwright 的官方 CDN 与公共镜像可能在大文件中途 30 秒读超时，执行机上的 `/opt/agent-platform/playwright-mirror` 缓存与临时本地源是当前已验证的可靠重建方式（见部署手册）。Prisma 需要 `openssl`，核心 Dockerfile 已显式安装。
+- **Actions 约定**：`DEPLOY_SSH_PRIVATE_KEY` 是仅用于 CI 的专用部署密钥，私钥只存 GitHub Actions Secret，不要写进仓库/日志/回复；三个 job 的部署用户分别是 `root@47.95.141.249`、`ubuntu@82.157.201.240`、`ubuntu@82.157.56.196`。修改 `.github/workflows/ci-cd.yml` 或部署脚本后要观察一次真实 Actions 运行结果。Google/GitHub 等外部下载失败时优先检查 workflow 日志和服务器本地缓存，不要在 workflow 中回退成把服务器明文密码/长期 PAT 放进去。
 - 没有 Git 历史/仓库；不要随意 `git reset`（本机甚至没有 git）。改动前确认当前工作目录是桌面副本还是工作区副本，改后必要时同步。
 
 ## 7. 完成标准
@@ -165,4 +170,4 @@ pnpm test
 
 4. 涉及 Web 时 `pnpm --filter @agent-platform/web build`（或直接 Vite 构建）。
 5. 涉及部署时先检查安全组/防火墙，不把 `/internal/*`、PostgreSQL、Redis、MCP 暴露给公网；不在回复/日志里打印真实密钥或密码。
-6. 完成后更新 `docs/MILESTONES.md` 的勾选项和本文件的状态描述（如果状态发生实质变化）；部署变化还要同步 `docs/DEPLOYMENT.md` 与 `README.md`，并清理验收测试数据和构建用临时源/防火墙临时规则。
+6. 完成后更新 `docs/MILESTONES.md` 的勾选项和本文件的状态描述（如果状态发生实质变化）；部署变化还要同步 `docs/DEPLOYMENT.md` 与 `README.md`，并清理验收测试数据和构建用临时源/防火墙临时规则。提交并在 `main` 上推送后，到 GitHub Actions 确认 CI/CD 运行成功。

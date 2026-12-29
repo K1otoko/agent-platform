@@ -3,6 +3,7 @@
 按桌面上的《个人 Agent 平台 · 开发规格说明书 v1.0》与评审意见落地后的可运行实现。
 
 - **当前生产已部署**：<https://xpeach.top>（`agent-gateway` → `agent-core` → `agent-exec`，模型为 mock）。生产拓扑、入口凭据位置、防火墙、运维命令、验收记录与已知限制见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。
+- **GitHub 私有仓库**：<https://github.com/K1otoko/agent-platform>。`main` 分支推送后由 GitHub Actions 自动完成校验与三机部署；PR 只运行校验，不部署。
 - 原始文档未改动；修订后的规格在 [docs/AGENT-PLATFORM-SPEC.md](docs/AGENT-PLATFORM-SPEC.md)。
 - 评审问题逐条处置见 [docs/DECISIONS.md](docs/DECISIONS.md)。
 - 分步里程碑与验收见 [docs/MILESTONES.md](docs/MILESTONES.md)。
@@ -15,6 +16,15 @@
 - **M3 Worker**：状态机、每用户并发 6、深度 2、超时/取消、inline 与 BullMQ 两种队列驱动、独立 `apps/worker`、有限工具循环、输出截断、Main 并行派生 2 个 Worker 后汇总。
 - **M4 审批与执行机**：queued/pending/approved/rejected/expired/consumed 状态机、最多 3 个活跃工单、单次使用、`tool + argsHash` 绑定、原子校验消费、executor/worker 能力令牌、MCP Streamable HTTP 服务端、文件路径防逃逸、shell 白名单、Playwright 共享 profile 实现（可注入 FakeBrowser 测试）。
 - **M5 Web 与审计**：React 19 + Vite + Arco 面板（对话/审批/记忆/审计）、`traceId` 全链路审计查询、Dockerfile/compose/nginx、人工登录浏览器脚本。
+
+## GitHub Actions（CI/CD）
+
+- Workflow：`.github/workflows/ci-cd.yml`，支持 `main` 推送和手动 `workflow_dispatch`。
+- `verify`：Node 24 + pnpm 11，执行 `pnpm install --frozen-lockfile`、`pnpm build`、`pnpm test`，并上传 Web 构建产物。
+- 部署按 `deploy-exec` → `deploy-core` → `deploy-gateway` 顺序执行，任何一步失败会阻断后续步骤；部署完成后校验 MCP 真实浏览器、Orchestrator 内部健康和公网 HTTPS。
+- 仓库 Secrets 只需一个：`DEPLOY_SSH_PRIVATE_KEY`（仅用于 SSH 到三台服务器的专用 ed25519 私钥）。公钥已加入三台服务器的 `authorized_keys`；主机公钥固定在 `.github/ssh_known_hosts`。
+- 部署脚本在 `.github/scripts/`。它们使用 `git archive` 同步仓库文件，不覆盖服务器 `.env`；执行机重建时会自动复用本地 Playwright 缓存。当前生产远端仍是独立 IP 白名单 + `DOCKER-USER`，不要把数据库/Redis/MCP 端口对外开放。
+- 私有仓库的 Git 工作副本目前位于工作区 `C:\Users\73689\Documents\deepseek-harness\default-workspace\agent-platform`；开发改动需要同步到桌面交付副本。
 
 ## 环境要求
 

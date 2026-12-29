@@ -14,7 +14,36 @@
 - 模型：`MAIN_PROVIDER=mock`、`WORKER_MODEL=mock:worker`。真实模型与密钥的配置见
   [README](../README.md)，修改 `agent-core` 的 `.env` 后重建或重启对应服务即可。
 
-## 2. 三机拓扑
+## 2. GitHub 仓库与自动部署
+
+- 私有仓库：<https://github.com/K1otoko/agent-platform>，默认分支 `main`；Actions 运行记录：
+  <https://github.com/K1otoko/agent-platform/actions>。
+- Git 工作副本目前在 workspace 的 `agent-platform` 目录；桌面 `agent-platform` 是不含
+  `.git` 的交付镜像（Windows 拒绝 `git.exe` 写入桌面目录下的 `.git` 锁文件）。
+- Workflow 在 `.github/workflows/ci-cd.yml`。push 到 `main` 或手动运行
+  `CI and deploy` 会触发流水线；Pull Request 只执行 `verify`，不持有部署密钥。
+  流水线顺序：
+
+  1. `verify`：Node 24 + pnpm 11，执行安装、全量构建、24 项测试，并上传 `web-dist` artifact。
+  2. `deploy-exec`：`git archive` 同步源码到执行机，重建 MCP 镜像，启动后校验真实 Chromium。
+  3. `deploy-core`：同步源码，Docker Compose 构建并应用迁移，等待健康检查，再检查
+     Orchestrator 内部 db/memory/mcp/redis 探针。
+  4. `deploy-gateway`：上传 Web artifact，校验并安装 nginx 站点配置（失败自动回滚配置），
+     切换静态根目录并 reload，最后从 GitHub runner 验证公网 HTTPS。
+- GitHub Actions 唯一必需的 Secret：`DEPLOY_SSH_PRIVATE_KEY`。这是专用于 CI 的无口令
+  ed25519 私钥，只存 GitHub Actions Secret；对应公钥已加入三台服务器的
+  `authorized_keys`。仓库提交的 `.github/ssh_known_hosts` 固定了三台服务器的 SSH 主机公钥
+  （非机密）；如果重装系统或更换实例，必须同时更新该文件、云防火墙白名单和部署脚本中的地址。
+- 服务器前置条件：核心机/执行机已有 `/opt/agent-platform/.env`（600），网关已有
+  Let's Encrypt 证书和 nginx。流水线只更新源码、镜像、站点文件和静态 Web，不会创建云资源、
+  修改云安全组或服务器 `.env`。首次空白服务器初始化仍需按本文后续章节手工完成。
+- 执行机若保留 `/opt/agent-platform/playwright-mirror`，workflow 会在构建期间自动临时启动仅
+  Docker 网桥可访问的本地源并在结束后（包括失败）关闭、撤销 UFW 临时规则；缓存不存在时
+  回退到服务器 `.env` 中的 Playwright 镜像。脚本见 `.github/scripts/`。
+- 回滚：推荐 `git revert <bad-commit>` 后 push 到 `main` 重新走流水线；或使用修复提交。
+  当前 Compose 是单机替换容器，不是蓝绿/零停机部署，发布期间 API 和 MCP 会短暂中断。
+
+## 3. 三机拓扑
 
 | 角色 | 主机名 | 公网 IP | 系统 | 运行内容 |
 |---|---|---|---|---|
@@ -41,7 +70,7 @@
 - 核心机与执行机的公网 IP 是云上 NAT 映射，不是网卡本机地址；因此容器发布端口使用
   `0.0.0.0`，由云防火墙 + `DOCKER-USER` 链做来源限制。不要改成绑定公网 IP。
 
-## 3. 网络访问控制
+## 4. 网络访问控制
 
 ### 云防火墙
 
@@ -86,7 +115,7 @@ sudo iptables -S DOCKER-USER
   防火墙 + `DOCKER-USER` 来源白名单保护，链路本身未做 TLS/mTLS。后续建议改为云内网/
   WireGuard/TLS；在此之前不要放开来源白名单。
 
-## 4. 服务器上的文件
+## 5. 服务器上的文件
 
 - 核心机与执行机：源码和 `.env` 在 `/opt/agent-platform`，`.env` 权限 600；
   `.env` 不进入源码包，也不能提交到仓库。
@@ -102,7 +131,7 @@ sudo iptables -S DOCKER-USER
 - 两机 `/opt/agent-platform/run-core-deploy.sh`、`run-exec-deploy.sh` 是异步构建
   辅助脚本，成功/失败分别留下 `deploy-core.ok|failed`、`deploy-exec.ok|failed`。
 
-## 5. 常用运维
+## 6. 常用运维
 
 ### 状态与日志
 
@@ -186,7 +215,7 @@ certbot certificates
 certbot renew --dry-run
 ```
 
-## 6. 镜像构建注意
+## 7. 镜像构建注意
 
 - 两台腾讯云主机已在 `/etc/docker/daemon.json` 配置
   `https://mirror.ccs.tencentyun.com`，否则 Docker Hub 不可达。执行
@@ -219,7 +248,7 @@ pkill -f '^python3 -m http.server 18080'
   `node_modules`、缓存、`.env`、dist、generated），上传解压到两机，再分别在对应目录
   `up -d --build`。不要把本机演示 `.env` 上传到服务器。
 
-## 7. 2026-12-29 验收记录
+## 8. 2026-12-29 验收记录
 
 - 本地 TypeScript 全量编译、Web 类型检查与 Vite 生产构建通过；真实 PostgreSQL 16 上
   **24 个测试全部通过**（此前记录为 22 个，后续新增健康探针与队列名回归测试）。
@@ -237,10 +266,10 @@ pkill -f '^python3 -m http.server 18080'
   交付数据库为空。
 - 云防火墙和 `DOCKER-USER` 已按上述来源限制；“网关 → 执行机 8080”未授权测试超时。
 
-## 8. 已知限制/后续建议
+## 9. 已知限制/后续建议
 
 - 当前只使用 mock provider；无真实模型 API Key 的端到端验收。
-- 内部服务间是 HTTP + IP 白名单，未做链路 TLS/mTLS；见第 3 节。
+- 内部服务间是 HTTP + IP 白名单，未做链路 TLS/mTLS；见第 4 节。
 - 没有自动备份/监控告警；请先添加数据库定时备份和证书/磁盘监控。
 - 浏览器登录脚本和持久化 profile 的有头模式未在生产执行机做扫码登录验收；当前
   `BROWSER_HEADLESS=true`，真实浏览器的无头打开已验收。`SHELL_ALLOWLIST` 为空，
