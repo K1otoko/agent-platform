@@ -1,9 +1,11 @@
-# 实施步骤与里程碑（v1.1）
+# 实施步骤与里程碑（v1.1 基线 + V1 DSH）
 
 > 原则：每一步都有可执行的验收，未通过不进入下一步。状态会随着实现更新。
 >
-> **当前状态（2026-12-30）**：除 v1.1 明确暂缓的企业微信完整回调外，第 0–7 步全部完成；24 个测试在真实 PostgreSQL 16 上通过，Web 类型检查与 Vite 生产构建通过。生产三机已部署并验收：<https://xpeach.top>（当前 mock provider）。GitHub 私有仓库与 Actions 自动部署也已通过端到端验收，详见 [DEPLOYMENT.md](DEPLOYMENT.md)。
+> **当前状态（2026-12-30）**：除 v1.1 明确暂缓的企业微信完整回调外，第 0–7 步全部完成；V1 全量 **38/38 测试通过（基线 24 + 新增 14）**，`pnpm build` 通过（全部 package/app + Web Vite）。生产三机已部署并验收：<https://xpeach.top>（当前 mock provider）。GitHub 私有仓库与 Actions 自动部署也已通过端到端验收，详见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 > 生产已实际运行 BullMQ、Redis、PostgreSQL、真实 Chromium，并通过 MCP 完成 `browser_open`/`browser_close`；本地自动化测试仍使用 inline 队列与 FakeBrowser。
+>
+> **V1 DSH（2026-12-30）**：DSH Main + DSH Bot 已在本地实现（平台工具 MCP 7 个工具、Bot 注册表/派发、DSH Bot 运行时仅 BullMQ、两个受限 profile）；**本地与 Linux 核心镜像内的 fake-model 端到端联调通过**：DSH Main（`pnpm dsh:e2e`：真实 DSH SDK + 真实 `/mcp/main`，7 个平台工具与记忆/Bot/审批调用）与 DSH Bot（`DSH_E2E_DATABASE_URL=<回环测试库> pnpm dsh:bot-e2e`：真实 `DshBotRuntime` + 真实 DSH SDK + 真实 worker 能力令牌 + 本地 `mcp-server` 执行 MCP + 假模型；仅见 `file_read`/`file_write`，成功/超时/取消与目录清理）。两者均为可选联调、不属于 `pnpm test`，DSH Bot 脚本只用回环测试库、不经过 BullMQ/真实执行机。测试文件由 5 个增至 6 个：**38/38 通过（基线 24 + 新增 14：`tests/bots.test.ts` 13、`tests/unit.test.ts` 1）**；`pnpm build` 通过。Linux 核心镜像已在 agent-core 用 npmmirror 构建成功（约 3GB），镜像内两类 fake-model 联调通过。**真实 DeepSeek API Key 推理、真实执行机 MCP、BullMQ 队列全链路、真实模型下 4C4G 内存实测与首次 Actions 尚未验收；生产未启用 DSH，仍为 API Main + mock**。详见 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md)。
 
 ## 第 0 步：修订规格与冻结决策
 
@@ -105,3 +107,27 @@
 - [ ] 真实模型 API Key 配置与端到端验收（当前仅 mock）
 - [ ] 数据库自动备份/监控告警、内部链路 TLS 或私有网络
 - [ ] 复核并清理执行机原有 TCP 5432 全来源放行、核心机未使用的 80/443 云规则
+
+## V1 DSH Main + Bot 编队（2026-12-30，本地实现；生产未启用、真实 Key 待验收）
+
+> 目标与设计见 [DSH-BOT-PLATFORM-DESIGN.md](DSH-BOT-PLATFORM-DESIGN.md)，实施/启用/回退见 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md)。以下只勾选已实际完成并验证的事项；未验证项保持未勾选。
+
+- [x] 文档与决策：新增 `docs/BOT-PLATFORM-V1.md`，更新设计实施状态、决策、规格 §13、部署手册与 README/AGENTS
+- [x] Bot 注册表：`bot_definition` 表、`worker_run.bot_id/runtime/artifacts` 迁移（`20261230000000_bot_registry`）与种子 Bot `dsh-researcher`（DSH）、`api-fast`（API/mock）
+- [x] DSH Main：`MAIN_RUNTIME=dsh`、stock `sdk` profile + `main-restricted.yml`、7 个平台工具 MCP（`/mcp/main`）、绑定活跃 trace 的 main-tools 能力令牌、每轮独立 DSH 子进程
+- [x] Bot API：JWT 可 `GET/POST/PATCH /api/bots*`（DTO 不返回 `systemPrompt`/完整 `runtimeConfig`）；内部 `GET /internal/bots`、`POST /internal/bots/dispatch`（`INTERNAL_TOKEN`）
+- [x] 派发校验：Bot 存在/启用、runtime ∈ `dsh|api`、`allowedTools` 仅 worker 可调用低风险工具、`memoryPolicy=none`/`approvalPolicy=platform-gated`、`limits.maxConcurrent/timeoutMs`；inline 模式拒绝 `dsh` 派发（`VALIDATION_FAILED`）
+- [x] DSH Bot 运行时：worker 按 `worker_run.runtime` 路由；每次 run 独立 DSH 子进程 + `DSH_BOT_RUNS_DIR/<runId>/{home,work}`；仅执行 MCP 的 run 级 worker 令牌；超时/取消 `harness.close()` 并清理 run 目录；输出 `{text, artifacts:[], truncated, usage}` 与审计
+- [x] 受限 profile：Main/Bot 均禁用 DSH 原生工具与 telemetry、`approval: never`、只读沙箱；DSH 子进程环境 allowlist（不传 DB/Redis/平台 token）
+- [x] 本地 fake-model 端到端（DSH Main）通过：`pnpm build && pnpm dsh:e2e`（真实 DSH Main + 真实 `/mcp/main`；模型仅见 7 个平台工具；memory/bots/approval 调用与 SSE `status/approval/delta/done`；输出 `E2E_PASS`）
+- [x] 本地 fake-model 端到端（DSH Bot）通过：`pnpm build` 后 `DSH_E2E_DATABASE_URL=postgresql://postgres@127.0.0.1:55432/agent_test pnpm dsh:bot-e2e`（`scripts/dsh-e2e/bot-run.mjs`；仅回环测试库；真实 `DshBotRuntime` + 真实 DSH SDK + 真实 worker 能力令牌 + 本地 `mcp-server` 执行 MCP + 假模型；模型恰见 `mcp__execution__file_read`/`file_write`；工具调用成功；成功输出 `{text, artifacts: [], truncated:false, usage}`；在途超时 → `timeout`/`WORKER_TIMEOUT`；DB 取消 → `cancelled`；per-run 目录清理；输出 `E2E_PASS`）
+- [x] 执行 MCP 最小可见：`mcp-server` `tools/list` 对 worker 能力令牌按 `allowedTools` 过滤（executor 上下文仍见全部工具）
+- [x] 并发/可靠性加固：Bot/Worker 并发准入按 Bot/用户进程内串行（`KeyedMutex`，并行派发不超 `maxConcurrent`）；orchestrator 每 30s 回收超时 `running`/积压 `pending` 孤儿 run 为 `timeout`/`WORKER_TIMEOUT` 并写审计；Bot 配置变更写 `bot.create`/`bot.update` 审计；DSH Main prompt 转义平台分隔标签；`/invoke` 重复活跃 trace 返回 409；对应并发/回收/prompt 测试已覆盖
+- [x] 本地测试：新增 14 个用例（`tests/bots.test.ts` 13 + `tests/unit.test.ts` 1）（Bot 注册表/鉴权/校验、派发、inline 拒绝等）；全量 6 个测试文件 **38/38 通过（基线 24 + 新增 14）**；`pnpm build` 通过（全部 package/app + Web Vite）
+- [ ] 真实 DeepSeek API Key 推理验收（DSH Main 真实模型、usage、失败/超时路径）
+- [ ] 真实执行机（`agent-exec`）上的 DSH Bot 工具调用（如 `browser_open`）与真实 BullMQ 队列全链路（fake-model E2E 已通过，但脚本不经过 BullMQ/真实执行机）
+- [x] Linux/Docker 核心镜像构建（agent-core，npmmirror，约 3GB，Node 24.22.3）与镜像内 fake-model 联调（DSH Main 用 `--network none`、DSH Bot 用临时回环 PostgreSQL；均通过）
+- [ ] 真实模型下 4C4G 内存/并发实测、首次 GitHub Actions 运行与 MCP/Web 镜像重建观察（当前仅 fake-model）
+- [ ] 生产显式启用 `MAIN_RUNTIME=dsh` 并完成回退演练（**当前生产仍是 API Main + mock**）
+- [ ] Codex / Claude Code Bot Runtime 接入（V2）
+- [ ] Web Bot 管理界面、审批结果自动回灌 Main / `get_pending_approvals`、DSH Session 恢复、独立 agent-runtime 沙箱容器（后续加固）

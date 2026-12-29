@@ -29,7 +29,8 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 24
+          # DSH engine requires ^24.22.3 || >=26.13.1; pin the exact validated 24.x line.
+          node-version: 24.22.3
           cache: pnpm
 
       - name: Install dependencies

@@ -25,9 +25,29 @@
 | 19 | 骨架文件缺失 | 本工程补齐 schema、迁移、SQL 索引、compose、Dockerfile、.env.example 与测试 |
 | 20 | 浏览器人工登录/验证码 | 提供 `mcp-server/scripts/login.ts` 人工登录引导（有头浏览器 + 持久 profile），并写入运维手册；不在无人值守流程中绕过验证码 |
 
+> 第 17 条是 v1.1 基线的历史决策；V1 DSH 扩展已按下方第 21–31 条接入 DSH（仅 DSH/API，Codex/Claude Code 仍后置），第 17 条中“DSH 暂不作为 provider / 不开放 DSH Worker”的表述在 V1 范围内被取代。第 18 条的 Node 要求由 V1 提升为 `>=24.22.3`（DSH engine `^24.22.3 || >=26.13.1`）。
+
 ## 仍在 v1.1 范围内有意简化的部分
 
 - 附件只有消息字段与类型，不实现文件上传存储。
 - 企业微信仅保留适配器骨架与开关，不实现加密回调全流程（需要真实企业微信凭据才能验收）。
 - 向量检索、多租户、智能模型路由、Worker 消息总线仍然不做。
 - 真实外部网站登录与浏览器动作依赖执行机的 profile 与网络，自动化测试用可注入浏览器驱动 + 无浏览器环境单测覆盖核心审批逻辑；真实 Playwright 冒烟按本机是否可用单独报告。
+
+## V1 决策：DSH Main + DSH Bot 编队（2026-12-30）
+
+> 设计依据见 [DSH-BOT-PLATFORM-DESIGN.md](DSH-BOT-PLATFORM-DESIGN.md)，实施与运维见 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md)。以下决策在保持 P1–P4 不变的前提下扩展 Agent 层。
+
+| # | 决策 | 理由与边界 |
+|---|---|---|
+| 21 | **V1 只先接入 DSH**：Bot runtime 支持 `dsh` 与保留 `api`；Codex/Claude Code 仅在 schema 登记，创建/更新/派发时拒绝；模型只支持 `deepseek-official` | 先把 Main + DSH Bot 主链路跑通并验证权限边界；Codex/Claude Code 的隔离仓库/CLI 凭据/沙箱留待 V2（设计 Phase 2） |
+| 22 | **每个 Bot 可独立配置 runtime/模型**：`bot_definition.runtime` + `runtime_config`（`provider`/`model`/`maxTokens`）+ `limits.timeoutMs/maxConcurrent`；复用 `worker_run` 并新增 `bot_id/runtime/artifacts`，不另建 `bot_run` 表；`api` runtime 保留为回退 | 不修改 Main 代码即可新增/调整 Bot；旧 Worker 与 `api-fast` 继续可用；`runtimeConfig` 会做类型校验，DSH Bot 运行时会再次校验 provider |
+| 23 | **所有 Bot 结果经 Main 汇总**：Bot 无平台 MCP、无 `memory_*`/审批/调度工具、无平台内部令牌；Bot 之间不通信；只有 Main 经 `/internal/bots`、`/internal/bots/dispatch` 派发并经 `wait_bots` 收集 | 坚持 P1/P3/P4；Bot 只能拿 run 级执行 MCP worker 能力令牌（仅 `allowedTools`）；执行 MCP 的 `tools/list` 也按该 `allowedTools` 过滤（executor 上下文仍见全部工具） |
+| 24 | **Main 平台工具走独立 MCP 端点 + 能力令牌**：`POST /mcp/main` 由 main-agent 宿主提供（不新增独立 MCP 服务），暴露 7 个工具；令牌为 `kind=main-tools`，绑定 `userId/conversationId/traceId`，TTL 3600s，且仅在该 trace 处于活跃 turn 时可用；`GET/DELETE` 返回 405 | 沿用设计的“平台工具 MCP”而非把业务写进 DSH 插件；避免长期共享凭据；Bot 仅能访问执行 MCP |
+| 25 | **DSH Main 每轮新进程、新会话，不恢复 DSH Session**（与设计 §7.3 的会话复用不同）：上下文由平台 prompt 携带 facts/projects/摘要/近期消息；DSH session store 不作为长期记忆/历史来源；取消/超时用 `harness.close()` | 当前 DSH SDK 无按会话取消 RPC；先以最简单方式确保正确性与取消边界；DSH session 日志累积在 `dsh-main-data`，需运维清理；会话恢复/映射后续评估 |
+| 26 | **DSH 原生工具与遥测默认全禁用（fail-closed）**：两个受限 patch 在 stock `sdk` profile 上每次启动叠加；Main 仅平台 MCP、Bot 仅执行 MCP；`approval: never`、只读沙箱；DSH 子进程环境 allowlist；**绝不使用/暴露 DSH 桌面登录态**，headless 只用 `DEEPSEEK_API_KEY` | 不能把 DSH 的宽工具或桌面凭据带进平台权限模型；原生 subagent 会继承 MCP 工具，仍不作为 Bot；profile 禁用项不得放宽 |
+| 27 | **DSH Bot 只通过 BullMQ 执行**：`QUEUE_DRIVER=inline` 时拒绝 `dsh` 派发（`VALIDATION_FAILED`）；worker 生产并发默认 1；每次 run 独立 DSH 子进程 + 隔离 `DSH_HOME`/工作目录（`DSH_BOT_RUNS_DIR`），结束后清理；`MAIN_RUNTIME` 默认 `api` | DSH run 较重、需要取消/超时边界与隔离目录；inline（本地/测试）不应在 Orchestrator 内拉起重型子进程；避免误切换旧链路 |
+| 28 | **生产采用显式 opt-in**：不自动切换；必须配置真实 `DEEPSEEK_API_KEY`、显式设 `MAIN_RUNTIME=dsh` 并完成验收；回退只需改回 `api` 并重建 main-agent；当前生产仍为 API Main + mock，真实 Key 验收待完成；fake-model 联调通过≠真实推理验收 | 控制变更风险；需求方尚未提供/配置真实 Key；保留随时回退路径 |
+| 29 | **资源与镜像**：CI verify 与全部 Dockerfile 统一 Node 24.22.3；main-agent/worker `mem_limit` 1g；4C4G 主机上先保持 worker 并发 1、Bot `maxConcurrent=1`；DSH 包锁定 `0.4.0-rc.2`；V1 不新增独立 `agent-runtime` 容器，DSH Main/Bot 分别作为 main-agent/worker 的子进程，更强隔离留待后续加固；lockfile 移除 npmmirror 缺失的 `@embedded-postgres/darwin-*` 可选条目 | DSH 需要 Node 24.22.3 与额外内存；独立沙箱容器尚未落地，不能宣称达到 Muse/Grok 级隔离；实测后再调并发/内存。已在 agent-core 用 npmmirror 构建核心镜像（约 3GB）并在镜像内跑通 Main/Bot fake-model 联调；MCP/Web 镜像重建与首次 Actions 尚未观察 |
+| 30 | **测试与范围**：保留原有 24 个用例，新增 14 个用例（`tests/bots.test.ts` 13 + `tests/unit.test.ts` 1）（共 6 个测试文件，**38/38 通过：基线 24 + 新增 14**；`pnpm build` 通过）；`pnpm dsh:e2e`（Main）与 `pnpm dsh:bot-e2e`（Bot，需回环测试库；真实 `DshBotRuntime` + 本地 `mcp-server` 执行 MCP + 假模型，覆盖最小工具可见、成功/超时/取消与清理）为可选 fake-model 端到端联调，均已通过；不调用真实推理、不属于 `pnpm test`，Bot 脚本也不经过 BullMQ/真实执行机。V1 不做 Web Bot 管理 UI；`skillRefs`/`outputSchema`/`environmentProfile` 仅存储不强制；`systemPrompt` 只作为不可信配置数据进任务 prompt；不做审批结果自动回灌、Bot-to-Bot、多用户 | 先用 API + 种子 Bot 验证编排；本地与 Linux 核心镜像内的验证覆盖协议/权限/取消边界；真实模型/真实执行机/BullMQ 需单独验收；首次 Actions 与 MCP/Web 镜像重建未观察；避免把未实现能力写成已实现 |
+| 31 | **并发准入、孤儿回收与提示词边界加固**：`WorkerService`/`BotService` 的并发计数与创建在单 orchestrator 进程内按用户/Bot 串行（`KeyedMutex`）；orchestrator 每 30s 回收超时的 `running`（run timeout + 60s 宽限）与积压 `pending`（≥max(timeout, 30min)）为 `timeout`/`WORKER_TIMEOUT` 并写审计；主提示词转义平台数据分隔标签；`/invoke` 缺 trace 时生成随机 trace、活跃 trace 重复返回 409，`activeTurns` 按对象身份清理；Bot 创建/更新写 `bot.create`/`bot.update` 审计；Bot 归属校验缺 userId 时拒绝 | 修复并行 `dispatch_bot` 绕过 `maxConcurrent`、worker 崩溃后永久占用 Bot 额度、DSH Main prompt 标签逃逸、trace 复用串轮与配置变更无审计的问题；串行化仅覆盖单进程，横向扩容前需数据库锁/队列；reaper 为兜底，正常超时仍由 runtime 记录；`/invoke` 重复活跃 trace 返回 `CONFLICT` |

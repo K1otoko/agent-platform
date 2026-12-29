@@ -3,6 +3,7 @@
 按桌面上的《个人 Agent 平台 · 开发规格说明书 v1.0》与评审意见落地后的可运行实现。
 
 - **当前生产已部署**：<https://xpeach.top>（`agent-gateway` → `agent-core` → `agent-exec`，模型为 mock）。生产拓扑、入口凭据位置、防火墙、运维命令、验收记录与已知限制见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。
+- **V1 DSH Main + DSH Bot 已在本地实现，但生产尚未启用/切换**：生产仍运行旧的 API Main + `mock` provider（`MAIN_RUNTIME` 默认 `api`）。DSH Main 与 DSH Bot 的 fake-model 端到端联调均已在本地通过；启用、配置、安全边界与真实 Key 验收步骤见 [docs/BOT-PLATFORM-V1.md](docs/BOT-PLATFORM-V1.md)；真实 DeepSeek API Key 端到端验收与真实执行机验收仍待完成。
 - **GitHub 私有仓库**：<https://github.com/K1otoko/agent-platform>。`main` 分支推送后由 GitHub Actions 自动完成校验与三机部署；PR 只运行校验，不部署。
 - 原始文档未改动；修订后的规格在 [docs/AGENT-PLATFORM-SPEC.md](docs/AGENT-PLATFORM-SPEC.md)。
 - 评审问题逐条处置见 [docs/DECISIONS.md](docs/DECISIONS.md)。
@@ -16,11 +17,12 @@
 - **M3 Worker**：状态机、每用户并发 6、深度 2、超时/取消、inline 与 BullMQ 两种队列驱动、独立 `apps/worker`、有限工具循环、输出截断、Main 并行派生 2 个 Worker 后汇总。
 - **M4 审批与执行机**：queued/pending/approved/rejected/expired/consumed 状态机、最多 3 个活跃工单、单次使用、`tool + argsHash` 绑定、原子校验消费、executor/worker 能力令牌、MCP Streamable HTTP 服务端、文件路径防逃逸、shell 白名单、Playwright 共享 profile 实现（可注入 FakeBrowser 测试）。
 - **M5 Web 与审计**：React 19 + Vite + Arco 面板（对话/审批/记忆/审计）、`traceId` 全链路审计查询、Dockerfile/compose/nginx、人工登录浏览器脚本。
+- **V1 DSH（本地实现，未在生产启用）**：`MAIN_RUNTIME=dsh` 的 DSH Main（stock `sdk` profile + 受限 patch，每轮独立 DSH 子进程）、平台工具 MCP（`memory_search/memory_write/list_bots/dispatch_bot/wait_bots/cancel_bot/request_approval`）、Bot 注册表与派发 API（种子 Bot `dsh-researcher`、`api-fast`）、DSH Bot 运行时（仅 BullMQ；每次 run 隔离 DSH home/work，仅执行 MCP 能力令牌）。详见 [docs/BOT-PLATFORM-V1.md](docs/BOT-PLATFORM-V1.md)。
 
 ## GitHub Actions（CI/CD）
 
 - Workflow：`.github/workflows/ci-cd.yml`，支持 `main` 推送和手动 `workflow_dispatch`。
-- `verify`：Node 24 + pnpm 11，执行 `pnpm install --frozen-lockfile`、`pnpm build`、`pnpm test`，并上传 Web 构建产物。
+- `verify`：Node **24.22.3** + pnpm 11，执行 `pnpm install --frozen-lockfile`、`pnpm build`、`pnpm test`，并上传 Web 构建产物。DSH engine 要求 `^24.22.3 || >=26.13.1`；所有 Dockerfile 也统一为 `node:24.22.3-bookworm-slim`。
 - 部署按 `deploy-exec` → `deploy-core` → `deploy-gateway` 顺序执行，任何一步失败会阻断后续步骤；部署完成后校验 MCP 真实浏览器、Orchestrator 内部健康和公网 HTTPS。
 - 仓库 Secrets 只需一个：`DEPLOY_SSH_PRIVATE_KEY`（无口令 ed25519 私钥）。CI 只把它用于 SSH 到三台服务器；对应公钥已加入三台服务器的 `authorized_keys`。同一密钥对也以允许写权限的仓库 Deploy key 注册，供工作区本地 `git push`；本地私钥位于仓库外的 `.tools/deploy-keys/`，不提交。主机公钥固定在 `.github/ssh_known_hosts`。
 - 部署脚本在 `.github/scripts/`。它们使用 `git archive` 同步仓库文件，不覆盖服务器 `.env`；执行机重建时会自动复用本地 Playwright 缓存。当前生产远端仍是独立 IP 白名单 + `DOCKER-USER`，不要把数据库/Redis/MCP 端口对外开放。
@@ -28,7 +30,7 @@
 
 ## 环境要求
 
-- Node.js ≥ 22.12（本机验证用 24.22.3）
+- Node.js ≥ **24.22.3**（DSH engine 要求 `^24.22.3 || >=26.13.1`；本机验证用 24.22.3）
 - pnpm 11（lockfile 锁定依赖）
 - PostgreSQL 16（测试/开发可用 `embedded-postgres` 自动启动，生产用 Docker）
 - Redis 7 仅 `QUEUE_DRIVER=bullmq` 时需要；本地默认 `inline`
@@ -125,6 +127,20 @@ WORKER_MODEL=openai-compatible:你的模型名
 
 > 所有 provider 适配通过 TypeScript 检查并共用 `LlmProvider` 接口；本交付环境没有模型 API Key，因此真实模型调用需在你配置 Key 后验证。Mock provider 与测试用 provider 已做端到端验证。
 
+## V1 DSH Main + DSH Bot（可选，默认关闭）
+
+DSH 是 v1 的 Agent Runtime 扩展：Main 仍是唯一长期记忆所有者与审批申请者，Bot 是一次性专家，所有 Bot 结果经 Main 汇总；Bot 之间不直接通信。**生产仍是 `MAIN_RUNTIME=api` + mock，未切换**；V1 代码、本地测试（全量 38/38）、`pnpm build`、DSH Main / DSH Bot 两类 fake-model 端到端联调，以及 Linux 核心镜像构建与镜像内 fake-model 联调均已完成；真实 Key、真实执行机验收与生产启用待执行。
+
+- **DSH Main**：`.env` 设 `MAIN_RUNTIME=dsh`。DSH 经平台工具 MCP（7 个工具）使用记忆、Bot 调度与审批；每轮启动新的 DSH 子进程，上下文由平台 prompt（预取 facts/projects/摘要 + 近期消息）携带，不恢复 DSH Session；助手文本按步骤提交，非逐 token 流。
+- **DSH Bot**：`bot_definition` + `worker_run.bot_id/runtime/artifacts`，种子 Bot `dsh-researcher`（DSH，浏览器只读调研）与 `api-fast`（API/mock 回退）；DSH Bot **必须 `QUEUE_DRIVER=bullmq`**（inline 拒绝派发），每次 run 使用隔离 DSH home/work 与仅限 `allowedTools` 的执行 MCP 令牌。
+- **前置条件**：`DEEPSEEK_API_KEY`（headless DSH SDK 使用 API Key，**不使用 DSH 桌面登录态**）、`MCP_CAPABILITY_SECRET`、`PLATFORM_MCP_URL`、Node ≥ 24.22.3；生产 compose 已带 `DSH_MAIN_*` / `DSH_BOT_*` 默认值，`.env.example` 有完整说明。仅支持 `deepseek-official`，Codex/Claude Code Runtime 留待 V2。
+- **安全**：两个受限 profile 禁用 DSH 原生 bash/fs/web/skills/subagent/schedule/plugin 等工具并关闭 telemetry；Bot 无平台 MCP/记忆/审批令牌；Main 平台 MCP 令牌绑定活跃 trace。详见 [docs/BOT-PLATFORM-V1.md](docs/BOT-PLATFORM-V1.md) 与 [docs/DSH-BOT-PLATFORM-DESIGN.md](docs/DSH-BOT-PLATFORM-DESIGN.md)。
+- **本地 fake-model 端到端（已通过）**：
+  - DSH Main：`pnpm build && pnpm dsh:e2e` 启动真实 DSH Main + 真实平台 `/mcp/main`（假模型/桩服务），验证 7 个工具与记忆/Bot/审批流程并输出 `E2E_PASS`。
+  - DSH Bot：`pnpm build` 后 `DSH_E2E_DATABASE_URL=postgresql://postgres@127.0.0.1:55432/agent_test pnpm dsh:bot-e2e`（仅回环测试库；脚本 `scripts/dsh-e2e/bot-run.mjs`）运行真实 `DshBotRuntime` + 真实 DSH SDK + 真实 worker 能力令牌 + 本地 `mcp-server` 执行 MCP + 假模型；模型仅见 `mcp__execution__file_read`/`file_write`，工具调用成功，成功/超时/取消终态与 per-run 目录清理均通过。
+  - 两者都是可选联调脚本，**不属于 `pnpm test`**、不是 CI 阻塞步骤；不覆盖真实推理、真实执行机，DSH Bot 脚本也不经过 BullMQ。说明见 `scripts/dsh-e2e/` 与 [docs/BOT-PLATFORM-V1.md](docs/BOT-PLATFORM-V1.md) §5/§7。
+- **Linux/Docker 验证（已通过）**：在 agent-core 上用 `NPM_REGISTRY=https://registry.npmmirror.com` 构建核心镜像成功（约 3GB，Node v24.22.3，含 DSH 原生依赖）；镜像内 `--network none` 跑通 DSH Main fake-model E2E，使用临时回环 PostgreSQL 跑通 DSH Bot fake-model E2E（成功/超时/取消）。首次 GitHub Actions 运行与 MCP/Web 镜像重建尚未观察；真实模型下 4C4G 内存/并发待实测。
+
 ## Mock 演示
 
 默认配置下可用以下消息体验（Web 或 API）：
@@ -145,6 +161,7 @@ pnpm test
 - 如果已有可用的测试库，可设置 `TEST_DATABASE_URL=postgresql://.../agent_test`，全局 setup 会跳过内嵌启动。
 - 测试会清空测试库表数据，切勿指向生产库。
 - 覆盖：M1 记忆鉴权/召回/过期/项目历史；M2 工具写记忆、跨会话召回、SSE、摘要滚动、审计 API；M3 双 Worker 并行汇总、并发上限、深度限制、超时；M4 未审批拦截、审批一次性执行、重放拒绝、参数绑定、排队/过期、路径约束、shell 白名单；以及协议/令牌/URL/密码等单测。
+- V1 新增 `tests/bots.test.ts` 13 个用例（Bot 注册表 CRUD/鉴权/校验、派发、并发准入、孤儿回收、inline 模式 DSH 拒绝、Main 工具与 `/mcp/main` 等）与 `tests/unit.test.ts` 1 个 DSH Main prompt 边界用例；测试文件由 5 个增至 6 个。**全量 38/38 通过（基线 24 + 新增 14）**；`pnpm build` 通过（全部 package/app + Web Vite）。
 - 自动化测试中的审批/执行路径仍用注入的 `FakeBrowser`，不依赖网络/Chromium；生产执行机已实际安装 Chromium 并验收了 MCP 的 `browser_open`/`browser_close`，本地首次使用仍可按上面的登录步骤操作。
 
 ## 常用检查
@@ -166,4 +183,4 @@ pnpm db:deploy      # 应用 prisma/migrations
 
 ## 已知边界
 
-详见规格 §12：无附件上传、无企业微信完整回调、无 DSH/CLI Worker、事件总线在进程内、无多租户/向量库。生产环境已实际通过 Docker Compose 部署为三机架构并完成联调；当前只配置了 Mock provider，真实模型 Key 仍需你提供。部署状态与验收证据见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。
+详见规格 §12 与 [docs/BOT-PLATFORM-V1.md](docs/BOT-PLATFORM-V1.md) §5：无附件上传、无企业微信完整回调、事件总线在进程内、无多租户/向量库；DSH V1 仅支持 DSH/API 两种 Bot Runtime，Codex/Claude Code、Web Bot 管理 UI、DSH 会话恢复、真实 Key 推理、真实执行机与生产启用均未完成（DSH Main/Bot 的 fake-model 端到端已在本地通过）。生产环境已通过 Docker Compose 部署为三机架构并完成联调；当前只配置了 Mock provider，真实模型 Key 仍需你提供。部署状态与验收证据见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。

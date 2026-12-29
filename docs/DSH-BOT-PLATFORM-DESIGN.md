@@ -1,8 +1,59 @@
 # 个人 Agent 平台 · DSH Runtime + Bot 编队完整设计方案
 
-> **状态**：方案稿 v0.1（2026-12-30），待确认后进入实施。
-> **当前线上**：仍然运行 v1.1 的自研 API Agent Loop（mock provider）；本文不改变当前生产代码，实施前先落规格与 Spike。
+> **状态**：方案稿 v0.1（2026-12-30）。**V1（DSH Main + DSH Bot 主链路）已按本方案在本地落地**，实施状态与偏差见下方“实施状态（V1）”；Codex/Claude Code、渠道、Routine 等后续阶段未实施。
+> **当前线上**：仍运行 v1.1 的自研 API Agent Loop（mock provider），**未切换到 DSH**；V1 生产启用需显式 opt-in 并完成真实 DeepSeek API Key 验收（见 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md)）。
 > **本方案要解决的核心变化**：从“自研 API Agent Loop + 通用 Worker”，升级为“有长期记忆的 Main + 可自动调度的专家 Bot 编队；Bot 可以分别使用 DSH、Codex、Claude 等不同 Runtime”。
+
+---
+
+## 实施状态（V1，2026-12-30）
+
+> 操作/配置/安全边界/限制见 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md)；决策见 [DECISIONS.md](DECISIONS.md) 第 21–31 条；规格扩展见 [AGENT-PLATFORM-SPEC.md](AGENT-PLATFORM-SPEC.md) §13。**设计正文保留不变**，以下只记录 V1 实际落地与偏差。
+
+**总体**：V1 实现 Phase 1 的核心——DSH Main + Bot 注册表/派发 + DSH Bot（仅 `dsh` 与保留的 `api` runtime）；Codex/Claude Code 未接入；生产未切换（`MAIN_RUNTIME` 默认 `api` + mock）。本地验证：`pnpm build` 通过；全量 **38/38 测试通过（基线 24 + 新增 14）**；DSH Main 与 DSH Bot 的 fake-model 端到端联调均通过（均为可选脚本，不属于 `pnpm test`）。另在 agent-core 上用 npmmirror 构建 Linux 核心镜像（约 3GB）成功，镜像内两类 fake-model 联调通过。**真实 DeepSeek API Key 推理、真实执行机 MCP、BullMQ 全链路、真实模型下 4C4G 内存与首次 Actions 运行尚未验收。**
+
+### 设计 → 实现对照
+
+| 设计项 | V1 实现 / 偏差 |
+|---|---|
+| Main Runtime（DSH SDK） | `apps/main-agent/src/dsh-main.ts`；`@deepseek-ai/dsh-sdk-client` 0.4.0-rc.2、stock `sdk` profile + `apps/main-agent/dsh/main-restricted.yml`。**每轮启动全新 DSH 进程/会话，不恢复 DSH Session**（偏差：§4.1/§7.3 的会话映射/恢复未实现）；上下文由平台 prompt 携带 facts/projects/摘要/近期消息；助手文本 step-committed，非逐 token 流；取消/超时 `harness.close()` |
+| 平台工具 MCP | `POST /mcp/main` 由 main-agent 宿主提供（非独立 MCP 服务）：`memory_search`、`memory_write`、`list_bots`、`dispatch_bot`、`wait_bots`、`cancel_bot`、`request_approval`（设计中的 `get_pending_approvals` 未实现）；`main-tools` 令牌绑定活跃 trace（TTL 3600s；无活跃 turn 409） |
+| Bot 注册表 / 派发 | `bot_definition` + 迁移种子 `dsh-researcher`、`api-fast`；公开 `/api/bots*`（JWT；DTO 不含 `systemPrompt`/完整 `runtimeConfig`）；内部 `/internal/bots`、`/internal/bots/dispatch`；**无 Web Bot 管理 UI** |
+| 并发准入 / 恢复 | Bot 级与用户级“计数 + 创建”在单 orchestrator 进程内按 Bot/用户串行（`KeyedMutex`），并行 `dispatch_bot` 不会超 `maxConcurrent`；每 30s 回收超时 `running`（timeout + 60s 宽限）与积压 `pending`（≥max(timeout, 30min)）为 `timeout`/`WORKER_TIMEOUT` 并写审计；Bot 配置变更写 `bot.create`/`bot.update` 审计；横向扩容前需数据库锁 |
+| Bot Run 存储 | 复用 `worker_run`，新增 `bot_id`/`runtime`/`artifacts`；未新建 `bot_run` 表；结果 `output` 为 `{text, artifacts, truncated, usage}` |
+| Bot Runtime 适配层 | `apps/worker/src/dsh-bot.ts`：DSH 子进程、每 run 隔离 `DSH_BOT_RUNS_DIR/<runId>/{home,work}`、仅执行 MCP 的 run 级 worker 令牌、超时/取消 `harness.close()`、run 目录清理；`api` runtime 保留。Codex/Claude Code **仅 schema 登记，创建/更新/派发均拒绝**；未实现通用插件式 adapter |
+| 所有 Bot 结果经 Main / 无 Bot-to-Bot | 已实现；Bot 无 `list_bots`/`dispatch_bot`/`memory_*`/`request_approval`；仅 Main 可派发并 `wait_bots`；执行 MCP `tools/list` 按 worker 令牌 `allowedTools` 过滤（被授予的高危工具名仍可见以便返回明确审批拒绝；executor 仍见全部工具；DSH Bot 永不被授予高危工具，故只见低风险工具） |
+| 审批与权限 | 已保持：Main 唯一审批申请者；Bot 不能申请/执行审批；DSH profile `approval: never`、只读沙箱、原生工具与 telemetry 全禁用；Bot 只可调执行 MCP 的 `allowedTools` 低风险工具 |
+| 审批结果回灌 Main | **未实现**：沿用 v1.1 非阻塞工单，没有 `get_pending_approvals`；用户批准/拒绝的结果不会自动注入 Main 下一轮 |
+| Bot 配置管理 | 数据库 + API（JWT）；`skillRefs`/`outputSchema`/`environmentProfile` 仅存储、不强制生效；`systemPrompt` 作为不可信配置数据放进任务 prompt；未实现 YAML 种子文件/CLI/Web 管理页（种子在迁移 SQL 内） |
+| 独立 `agent-runtime` 服务 | **未新增**（偏差：§10.2 假定独立容器）：DSH Main 是 main-agent 的子进程（main-agent 不持有 DB 凭据，但持有 `MCP_CAPABILITY_SECRET`）；DSH Bot 是 worker 的子进程（worker 持有 DB/Redis；DSH 子进程环境 allowlist）。更强隔离留待后续加固 |
+| 资源 | main-agent/worker `mem_limit` 1g；`WORKER_PROCESS_CONCURRENCY` 默认 1；种子 Bot `maxConcurrent`：`dsh-researcher` 1、`api-fast` 2；4C4G 实测待做 |
+| 渠道 / Routine / 多用户 | 未做（V1 仍 Web/API 单用户） |
+
+### 新增/修改文件（V1）
+
+- Main：`apps/main-agent/src/dsh-main.ts`、`main-tools-mcp.ts`、`apps/main-agent/dsh/main-restricted.yml`；`apps/main-agent/src/{config,app,tools}.ts`
+- Worker：`apps/worker/src/dsh-bot.ts`、`apps/worker/src/main.ts`、`apps/worker/dsh/bot-restricted.yml`
+- Orchestrator/数据：`apps/orchestrator/src/bot-service.ts`、`keyed-mutex.ts`、`worker-reaper.ts`、`app.ts`、`worker-service.ts`；`prisma/schema.prisma`、`prisma/migrations/20261230000000_bot_registry/migration.sql`
+- 共享/执行端：`packages/shared/src/{schemas,auth}.ts`；`mcp-server/src/server.ts`（`tools/list` 按 worker `allowedTools` 过滤）
+- 测试/联调：`tests/bots.test.ts` 13 个用例 + `tests/unit.test.ts` 1 个用例（共 14）；`scripts/dsh-e2e/`（`run.mjs`、`bot-run.mjs`、`fake-llm*.mjs`）；`package.json` 脚本 `dsh:e2e`、`dsh:bot-e2e`
+- 部署/文档：`deploy/docker-compose.core.yml`、`deploy/docker-compose.yml`、`deploy/Dockerfile*`、`.github/workflows/ci-cd.yml`、`.env.example`、`docs/BOT-PLATFORM-V1.md` 等
+
+### 验证状态
+
+- [x] `pnpm build` 通过（全部 package/app + Web Vite）
+- [x] 全量测试 38/38 通过（基线 24 + 新增 14（`tests/bots.test.ts` 13 + `tests/unit.test.ts` 1）；真实 PostgreSQL 16）
+- [x] DSH Main fake-model E2E：`pnpm build && pnpm dsh:e2e`（真实 DSH SDK + 真实 `/mcp/main`；7 个平台工具；memory/bots/approval 调用与 SSE `status/approval/delta/done`；`E2E_PASS`）
+- [x] DSH Bot fake-model E2E：`pnpm build` 后 `DSH_E2E_DATABASE_URL=<回环测试库> pnpm dsh:bot-e2e`（真实 `DshBotRuntime` + 真实 DSH SDK + 真实 worker 能力令牌 + 本地 `mcp-server` 执行 MCP + 假模型；`file_read`/`file_write` 最小可见、工具调用成功、成功/超时/取消终态与目录清理）
+- [x] Linux/Docker 核心镜像构建（agent-core，`NPM_REGISTRY=https://registry.npmmirror.com`，约 3GB，Node 24.22.3）与镜像内 fake-model 联调（Main `--network none`、Bot 临时回环 PostgreSQL；均通过）
+- [ ] 真实 DeepSeek API Key 推理（Main 与 Bot）
+- [ ] 真实执行机（`agent-exec`）MCP 与真实 BullMQ 队列全链路
+- [ ] 真实模型下 4C4G 内存/并发实测、首次 GitHub Actions 运行与 MCP/Web 镜像重建观察
+- [ ] 生产显式启用 `MAIN_RUNTIME=dsh` 与回退演练（当前仍 API + mock）
+
+### 尚未实施（相对完整设计）
+
+Codex/Claude Code Runtime（Phase 2）；渠道网关与 Web Bot 管理界面（Phase 3）；Routine、后台任务与安全加固（Phase 4）；多用户与私有执行机（Phase 5）；DSH Session 恢复/会话映射；审批结果回灌/`get_pending_approvals`；独立 agent-runtime 沙箱容器；`skillRefs`/`outputSchema`/`environmentProfile` 的运行时强制。
 
 ---
 
@@ -674,4 +725,4 @@ interface BotRuntimeAdapter {
 
 - 当前已实现和已部署的能力见 [AGENT-PLATFORM-SPEC.md](AGENT-PLATFORM-SPEC.md)、[DEPLOYMENT.md](DEPLOYMENT.md)。
 - 本方案确认后，Agent 层（Main/Worker 的 Runtime 与 Bot 调度）按本方案执行；身份、长期记忆所有权、审批中心、执行机边界和 v1 单人路线沿用现有设计。
-- 本方案为方案稿，尚未实施；在获批前不改变当前生产配置。
+- 本方案设计正文保留；V1 实施状态见文首“实施状态（V1）”。V1 生产配置未改变（仍 API Main + mock）；启用前需显式 opt-in 与真实 Key 验收，启用/回退见 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md)。

@@ -1,13 +1,17 @@
 import { z } from 'zod';
 import {
   ApiError,
+  cancelBotToolSchema,
   createWorkerToolSchema,
+  dispatchBotToolSchema,
   isActionAllowedForTool,
   isHighRiskTool,
   isToolName,
   isWorkerCallableTool,
+  memorySearchToolSchema,
   memoryWriteSchema,
   requestApprovalToolSchema,
+  waitBotsToolSchema,
   waitWorkersToolSchema,
   type StreamEvent,
   type ToolName,
@@ -111,12 +115,132 @@ function errorPayload(error: unknown): { ok: false; error: { code: string; messa
 function workerSummary(run: Record<string, unknown>): Record<string, unknown> {
   return {
     workerId: run.workerId ?? run.id,
+    botId: run.botId ?? null,
+    runtime: run.runtime ?? 'api',
     status: run.status,
     output: run.output ?? null,
     errorCode: run.errorCode ?? null,
     errorMessage: run.errorMessage ?? null,
     timeoutMs: run.timeoutMs,
   };
+}
+
+async function memorySearch(
+  args: unknown,
+  options: MainToolOptions,
+  ctx: ToolContext,
+): Promise<Record<string, unknown>> {
+  const input = memorySearchToolSchema.parse(args);
+  const facts = await options.memory.listFacts({
+    userId: ctx.userId,
+    ...(input.q !== undefined ? { q: input.q } : {}),
+    ...(input.topic !== undefined ? { topic: input.topic } : {}),
+    ...(input.limit !== undefined ? { limit: input.limit } : { limit: 8 }),
+    traceId: ctx.traceId,
+  });
+  const projects = await options.memory.listProjects({
+    userId: ctx.userId,
+    status: 'active',
+    traceId: ctx.traceId,
+  });
+  return { facts, projects };
+}
+
+async function listBots(
+  options: MainToolOptions,
+  ctx: ToolContext,
+): Promise<Record<string, unknown>> {
+  const bots = await orchestratorRequest<Record<string, unknown>[]>(
+    options,
+    '/internal/bots',
+    'GET',
+    ctx.traceId,
+  );
+  return { bots };
+}
+
+async function dispatchBot(
+  args: unknown,
+  options: MainToolOptions,
+  ctx: ToolContext,
+): Promise<Record<string, unknown>> {
+  const input = dispatchBotToolSchema.parse(args);
+  const data = await orchestratorRequest<Record<string, unknown>>(
+    options,
+    '/internal/bots/dispatch',
+    'POST',
+    ctx.traceId,
+    {
+      userId: ctx.userId,
+      conversationId: ctx.conversationId,
+      botId: input.botId,
+      task: input.task,
+      ...(input.context !== undefined ? { context: input.context } : {}),
+      ...(input.expectedOutput !== undefined ? { expectedOutput: input.expectedOutput } : {}),
+      ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
+      traceId: ctx.traceId,
+    },
+  );
+  ctx.emit({ type: 'status', stage: 'worker' });
+  return {
+    runId: data.workerId ?? data.id ?? null,
+    botId: data.botId ?? input.botId,
+    runtime: data.runtime ?? null,
+    status: data.status ?? 'pending',
+    timeoutMs: data.timeoutMs ?? null,
+  };
+}
+
+async function waitBots(
+  args: unknown,
+  options: MainToolOptions,
+  ctx: ToolContext,
+): Promise<Record<string, unknown>> {
+  const input = waitBotsToolSchema.parse(args);
+  const waited = await waitWorkers(
+    { workerIds: input.runIds, ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}) },
+    options,
+    ctx,
+  );
+  const workers = Array.isArray(waited.workers) ? waited.workers : [];
+  return {
+    runs: workers.map((worker) => {
+      const run = worker as Record<string, unknown>;
+      return {
+        runId: run.workerId ?? run.id ?? null,
+        botId: run.botId ?? null,
+        runtime: run.runtime ?? null,
+        status: run.status ?? 'unknown',
+        output: run.output ?? null,
+        errorCode: run.errorCode ?? null,
+        errorMessage: run.errorMessage ?? null,
+      };
+    }),
+    timedOut: waited.timedOut === true,
+  };
+}
+
+async function cancelBot(
+  args: unknown,
+  options: MainToolOptions,
+  ctx: ToolContext,
+): Promise<Record<string, unknown>> {
+  const input = cancelBotToolSchema.parse(args);
+  const run = await orchestratorRequest<Record<string, unknown>>(
+    options,
+    `/internal/workers/${encodeURIComponent(input.runId)}`,
+    'GET',
+    ctx.traceId,
+  );
+  if (run.userId !== ctx.userId) {
+    throw new ApiError('FORBIDDEN_ACTOR', 'Bot run belongs to another user');
+  }
+  return orchestratorRequest<Record<string, unknown>>(
+    options,
+    `/internal/workers/${encodeURIComponent(input.runId)}/cancel`,
+    'POST',
+    ctx.traceId,
+  );
 }
 
 async function memoryWrite(
@@ -244,7 +368,7 @@ async function waitWorkers(
           'GET',
           ctx.traceId,
         );
-        if (run.userId !== undefined && run.userId !== ctx.userId) {
+        if (run.userId !== ctx.userId) {
           throw new ApiError('FORBIDDEN_ACTOR', 'Worker belongs to another user');
         }
         latest.set(workerId, run);
@@ -313,6 +437,21 @@ export async function executeMainTool(
     switch (call.name) {
       case 'memory_write':
         data = await memoryWrite(call.args, options, ctx);
+        break;
+      case 'memory_search':
+        data = await memorySearch(call.args, options, ctx);
+        break;
+      case 'list_bots':
+        data = await listBots(options, ctx);
+        break;
+      case 'dispatch_bot':
+        data = await dispatchBot(call.args, options, ctx);
+        break;
+      case 'wait_bots':
+        data = await waitBots(call.args, options, ctx);
+        break;
+      case 'cancel_bot':
+        data = await cancelBot(call.args, options, ctx);
         break;
       case 'create_worker':
         data = await createWorker(call.args, options, ctx);

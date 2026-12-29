@@ -145,6 +145,8 @@ model WorkerRun {
   id             String       @id
   userId         String       @map("user_id")
   conversationId String       @map("conversation_id")
+  botId          String?      @map("bot_id")
+  runtime        String       @default("api")
   parentRunId    String?      @map("parent_run_id")
   depth          Int          @default(1)
   task           String       @db.Text
@@ -154,6 +156,7 @@ model WorkerRun {
   status         WorkerStatus @default(pending)
   input          Json?        @db.JsonB
   output         Json?        @db.JsonB
+  artifacts      Json?        @db.JsonB
   errorCode      String?      @map("error_code")
   errorMessage   String?      @map("error_message") @db.Text
   timeoutMs      Int          @default(180000) @map("timeout_ms")
@@ -161,12 +164,39 @@ model WorkerRun {
   createdAt      DateTime     @default(now()) @map("created_at")
   startedAt      DateTime?    @map("started_at")
   finishedAt     DateTime?    @map("finished_at")
+  bot            BotDefinition? @relation(fields: [botId], references: [id], onDelete: SetNull)
 
   @@index([userId, status])
   @@index([conversationId])
+  @@index([botId])
   @@index([parentRunId])
   @@index([traceId])
   @@map("worker_run")
+}
+
+model BotDefinition {
+  id                 String      @id
+  name               String
+  role               String
+  description        String      @db.Text
+  capabilities       Json        @default("[]") @db.JsonB
+  runtime            String
+  runtimeConfig      Json        @default("{}") @map("runtime_config") @db.JsonB
+  systemPrompt       String?     @map("system_prompt") @db.Text
+  skillRefs          Json        @default("[]") @map("skill_refs") @db.JsonB
+  allowedTools       Json        @default("[]") @map("allowed_tools") @db.JsonB
+  environmentProfile String?     @map("environment_profile")
+  memoryPolicy       String      @default("none") @map("memory_policy")
+  approvalPolicy     String      @default("platform-gated") @map("approval_policy")
+  limits             Json        @default("{}") @db.JsonB
+  outputSchema       Json?       @map("output_schema") @db.JsonB
+  enabled            Boolean     @default(true)
+  createdAt          DateTime    @default(now()) @map("created_at")
+  updatedAt          DateTime    @updatedAt @map("updated_at")
+  runs               WorkerRun[]
+
+  @@index([enabled])
+  @@map("bot_definition")
 }
 
 model Approval {

@@ -15,6 +15,7 @@ import {
   fileWriteSchema,
   getToolDefinition,
   isHighRiskTool,
+  isToolName,
   isWorkerCallableTool,
   shellExecSchema,
   type ToolName,
@@ -150,7 +151,17 @@ export async function executeMcpTool(name: ToolName, rawArgs: unknown, deps: Mcp
 
 export function createMcpServer(deps: McpToolDeps): McpServer {
   const server = new McpServer({ name: 'agent-platform-mcp', version: '0.1.0' });
+  // A worker capability is a least-privilege grant: do not even advertise tools
+  // outside its allowedTools list. Keep granted high-risk names visible so an
+  // attempted call still gets the explicit APPROVAL_REQUIRED/FORBIDDEN_ACTOR
+  // rejection from executeMcpTool. Executor contexts (approval execution) still
+  // see every tool; executeMcpTool verifies approval before high-risk execution.
+  const workerAllowed =
+    deps.auth.kind === 'worker'
+      ? new Set(deps.auth.allowedTools.filter((tool) => isToolName(tool)))
+      : undefined;
   for (const name of Object.keys(TOOL_DEFINITIONS) as ToolName[]) {
+    if (workerAllowed !== undefined && !workerAllowed.has(name)) continue;
     const definition = TOOL_DEFINITIONS[name];
     server.registerTool(
       name,

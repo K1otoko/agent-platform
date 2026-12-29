@@ -11,6 +11,8 @@
     "start": "node --env-file-if-exists=../../.env dist/main.js"
   },
   "dependencies": {
+    "@deepseek-ai/dsh": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-sdk-client": "0.4.0-rc.2",
     "@agent-platform/db": "workspace:*",
     "@agent-platform/llm": "workspace:*",
     "@agent-platform/shared": "workspace:*",

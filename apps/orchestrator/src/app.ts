@@ -10,6 +10,9 @@ import {
   approvalVerifySchema,
   attachmentSchema,
   auditQuerySchema,
+  botDefinitionInputSchema,
+  botDefinitionUpdateSchema,
+  botDispatchSchema,
   createConversationSchema,
   errorBody,
   formatSse,
@@ -35,12 +38,14 @@ import { TurnEventBus, sseLine } from './event-bus.js';
 import { ConversationService } from './conversations.js';
 import { TurnRunner } from './turn-runner.js';
 import { ApprovalService, type ApprovalExecutor } from './approval-service.js';
+import { BotService } from './bot-service.js';
 import {
   WorkerService,
   createWorkerQueue,
   createWorkerRuntime,
   type WorkerQueue,
 } from './worker-service.js';
+import { reapStaleWorkerRuns } from './worker-reaper.js';
 
 export interface OrchestratorAppDeps {
   db: Db;
@@ -58,6 +63,7 @@ export interface OrchestratorInstance {
   conversations: ConversationService;
   approvals: ApprovalService;
   workers: WorkerService;
+  bots: BotService;
   close: () => Promise<void>;
 }
 
@@ -104,6 +110,7 @@ export function createOrchestrator(deps: OrchestratorAppDeps): OrchestratorInsta
   });
   const workerQueue = deps.workerQueue ?? createWorkerQueue(workerRuntime, config, logger);
   const workers = new WorkerService(db, config, workerQueue);
+  const bots = new BotService(db, config, workers);
   const approvals = new ApprovalService({
     db,
     config,
@@ -120,6 +127,12 @@ export function createOrchestrator(deps: OrchestratorAppDeps): OrchestratorInsta
     });
   }, Math.min(30_000, Math.max(1_000, Math.floor(config.approvalTtlMs / 4))));
   sweeper.unref?.();
+  const workerReaper = setInterval(() => {
+    void reapStaleWorkerRuns(db, { logger }).catch((error: unknown) => {
+      logger.warn({ err: error instanceof Error ? error.message : String(error) }, 'Worker reaper failed');
+    });
+  }, 30_000);
+  workerReaper.unref?.();
 
   const app = express();
   app.disable('x-powered-by');
@@ -249,6 +262,24 @@ export function createOrchestrator(deps: OrchestratorAppDeps): OrchestratorInsta
   api.get('/conversations', async (_req, res) => {
     const userId = res.locals.userId as string;
     res.json({ data: await conversations.list(userId) });
+  });
+
+  api.get('/bots', async (_req, res) => {
+    res.json({ data: await bots.listEnabled() });
+  });
+
+  api.get('/bots/:id', async (req, res) => {
+    res.json({ data: await bots.get(routeParam(req, 'id')) });
+  });
+
+  api.post('/bots', async (req, res) => {
+    const input = botDefinitionInputSchema.parse(req.body);
+    res.status(201).json({ data: await bots.create(input, `user:${res.locals.userId as string}`) });
+  });
+
+  api.patch('/bots/:id', async (req, res) => {
+    const input = botDefinitionUpdateSchema.parse(req.body);
+    res.json({ data: await bots.update(routeParam(req, 'id'), input, `user:${res.locals.userId as string}`) });
   });
 
   api.post('/conversations', async (req, res) => {
@@ -429,6 +460,15 @@ export function createOrchestrator(deps: OrchestratorAppDeps): OrchestratorInsta
     res.status(201).json({ data: await workers.create(input) });
   });
 
+  internal.get('/bots', async (_req, res) => {
+    res.json({ data: await bots.listEnabled() });
+  });
+
+  internal.post('/bots/dispatch', async (req, res) => {
+    const input = botDispatchSchema.parse(req.body);
+    res.status(201).json({ data: await bots.dispatch(input) });
+  });
+
   internal.get('/workers/:id', async (req, res) => {
     res.json({ data: await workers.get(routeParam(req, 'id')) });
   });
@@ -482,8 +522,10 @@ export function createOrchestrator(deps: OrchestratorAppDeps): OrchestratorInsta
     conversations,
     approvals,
     workers,
+    bots,
     close: async () => {
       clearInterval(sweeper);
+      clearInterval(workerReaper);
       await workerQueue.close();
     },
   };

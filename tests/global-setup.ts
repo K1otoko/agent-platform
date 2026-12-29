@@ -30,8 +30,16 @@ export default async function setup(): Promise<() => Promise<void>> {
   const client = new Client({ connectionString: TEST_DATABASE_URL });
   await client.connect();
   try {
-    const sql = await fs.readFile(path.resolve('prisma', 'migrations', '20261229000000_init', 'migration.sql'), 'utf8');
-    await client.query(sql);
+    const migrationsDir = path.resolve('prisma', 'migrations');
+    const entries = await fs.readdir(migrationsDir, { withFileTypes: true });
+    const migrations = entries
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort();
+    for (const migration of migrations) {
+      const sql = await fs.readFile(path.join(migrationsDir, migration, 'migration.sql'), 'utf8');
+      await client.query(sql);
+    }
   } finally {
     await client.end();
   }

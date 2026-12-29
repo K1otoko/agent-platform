@@ -15,6 +15,7 @@ import { appendAudit, type Db } from '@agent-platform/db';
 import type { LlmProvider } from '@agent-platform/llm';
 import { WorkerRuntime } from '@agent-platform/worker-runtime';
 import type { OrchestratorConfig } from './config.js';
+import { KeyedMutex } from './keyed-mutex.js';
 
 export interface WorkerQueue {
   enqueue(runId: string): Promise<void>;
@@ -114,6 +115,8 @@ export interface WorkerDto {
   id: string;
   userId: string;
   conversationId: string;
+  botId: string | null;
+  runtime: string;
   parentRunId: string | null;
   depth: number;
   task: string;
@@ -121,6 +124,7 @@ export interface WorkerDto {
   allowedTools: string[];
   status: string;
   output: unknown;
+  artifacts: unknown;
   errorCode: string | null;
   errorMessage: string | null;
   timeoutMs: number;
@@ -134,6 +138,8 @@ function toDto(row: {
   id: string;
   userId: string;
   conversationId: string;
+  botId: string | null;
+  runtime: string;
   parentRunId: string | null;
   depth: number;
   task: string;
@@ -141,6 +147,7 @@ function toDto(row: {
   allowedTools: unknown;
   status: string;
   output: unknown;
+  artifacts: unknown;
   errorCode: string | null;
   errorMessage: string | null;
   timeoutMs: number;
@@ -154,6 +161,8 @@ function toDto(row: {
     id: row.id,
     userId: row.userId,
     conversationId: row.conversationId,
+    botId: row.botId,
+    runtime: row.runtime,
     parentRunId: row.parentRunId,
     depth: row.depth,
     task: row.task,
@@ -163,6 +172,7 @@ function toDto(row: {
       : [],
     status: row.status,
     output: row.output,
+    artifacts: row.artifacts,
     errorCode: row.errorCode,
     errorMessage: row.errorMessage,
     timeoutMs: row.timeoutMs,
@@ -174,13 +184,25 @@ function toDto(row: {
 }
 
 export class WorkerService {
+  private readonly admissionLocks = new KeyedMutex();
+
   constructor(
     private readonly db: Db,
     private readonly config: OrchestratorConfig,
     private readonly queue: WorkerQueue,
   ) {}
 
-  async create(input: WorkerCreateInput): Promise<WorkerDto> {
+  async create(
+    input: WorkerCreateInput,
+    meta?: { botId: string; runtime: string; expectedOutput?: string },
+  ): Promise<WorkerDto> {
+    return this.admissionLocks.run(input.userId, () => this.createLocked(input, meta));
+  }
+
+  private async createLocked(
+    input: WorkerCreateInput,
+    meta?: { botId: string; runtime: string; expectedOutput?: string },
+  ): Promise<WorkerDto> {
     for (const tool of input.allowedTools) {
       if (!isToolName(tool)) throw new ApiError('VALIDATION_FAILED', `Unknown tool: ${tool}`);
       if (!isWorkerCallableTool(tool)) throw new ApiError('VALIDATION_FAILED', `High-risk tool cannot be granted to Worker: ${tool}`);
@@ -208,6 +230,7 @@ export class WorkerService {
         id,
         userId: input.userId,
         conversationId: input.conversationId,
+        ...(meta !== undefined ? { botId: meta.botId, runtime: meta.runtime } : {}),
         parentRunId: input.parentRunId ?? null,
         depth,
         task: input.task,
@@ -215,7 +238,11 @@ export class WorkerService {
         model: input.model ?? this.config.workerDefaultModel,
         allowedTools: input.allowedTools,
         status: 'pending',
-        input: { allowedTools: input.allowedTools, ...(input.context !== undefined ? { context: input.context } : {}) },
+        input: {
+          allowedTools: input.allowedTools,
+          ...(input.context !== undefined ? { context: input.context } : {}),
+          ...(meta?.expectedOutput !== undefined ? { expectedOutput: meta.expectedOutput } : {}),
+        },
         timeoutMs: input.timeoutMs ?? this.config.workerDefaultTimeoutMs,
         traceId,
       },
@@ -224,7 +251,14 @@ export class WorkerService {
       actor: 'main',
       action: 'worker.create',
       target: id,
-      payload: { userId: input.userId, conversationId: input.conversationId, depth, model: run.model, allowedTools: input.allowedTools },
+      payload: {
+        userId: input.userId,
+        conversationId: input.conversationId,
+        depth,
+        model: run.model,
+        allowedTools: input.allowedTools,
+        ...(meta !== undefined ? { botId: meta.botId, runtime: meta.runtime } : {}),
+      },
       traceId,
     });
     try {

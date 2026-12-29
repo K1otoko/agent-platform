@@ -4,6 +4,7 @@ import { pino } from 'pino';
 import { createDb } from '@agent-platform/db';
 import { intEnv, optionalEnv, requireEnv, WORKER_QUEUE_NAME } from '@agent-platform/shared';
 import { WorkerRuntime } from '@agent-platform/worker-runtime';
+import { DshBotRuntime } from './dsh-bot.js';
 
 const logger = pino({ level: optionalEnv(process.env, 'LOG_LEVEL', 'info'), name: 'worker' });
 const db = createDb(requireEnv(process.env, 'DATABASE_URL'));
@@ -18,17 +19,30 @@ const runtime = new WorkerRuntime({
   maxOutputTokens: intEnv(process.env, 'WORKER_MAX_OUTPUT_TOKENS', 8000, 100, 64000),
   logger,
 });
+const dshBots = new DshBotRuntime({
+  db,
+  env: process.env,
+  ...(mcpUrl && mcpSecret ? { mcp: { url: mcpUrl, capabilitySecret: mcpSecret } } : {}),
+  maxOutputTokens: intEnv(process.env, 'WORKER_MAX_OUTPUT_TOKENS', 8000, 100, 64000),
+  logger,
+});
 
 const worker = new Worker(
   WORKER_QUEUE_NAME,
   async (job) => {
     const runId = job.data?.runId;
     if (typeof runId !== 'string') throw new Error('Worker job is missing runId');
+    // Route by the persisted runtime; each runtime owns its own run transitions.
+    const run = await db.workerRun.findUnique({ where: { id: runId }, select: { runtime: true } });
+    if (run?.runtime === 'dsh') {
+      await dshBots.run(runId);
+      return;
+    }
     await runtime.run(runId);
   },
   {
     connection: redis,
-    concurrency: intEnv(process.env, 'WORKER_PROCESS_CONCURRENCY', 2, 1, 16),
+    concurrency: intEnv(process.env, 'WORKER_PROCESS_CONCURRENCY', 1, 1, 16),
   },
 );
 

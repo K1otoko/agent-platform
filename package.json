@@ -5,7 +5,7 @@
   "type": "module",
   "packageManager": "pnpm@11.28.5",
   "engines": {
-    "node": ">=22.12.0"
+    "node": ">=24.22.3"
   },
   "scripts": {
     "build": "prisma generate && pnpm -r --if-present build",
@@ -17,7 +17,9 @@
     "db:deploy": "prisma migrate deploy",
     "dev": "turbo run dev --parallel",
     "hash-password": "node scripts/hash-password.mjs",
-    "smoke": "node --env-file-if-exists=.env scripts/smoke.mjs"
+    "smoke": "node --env-file-if-exists=.env scripts/smoke.mjs",
+    "dsh:e2e": "node scripts/dsh-e2e/run.mjs",
+    "dsh:bot-e2e": "node scripts/dsh-e2e/bot-run.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

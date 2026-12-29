@@ -110,3 +110,39 @@ export async function signOpaqueToken(payload: Record<string, unknown>, secret: 
 export async function verifyOpaqueToken(token: string, secret: string): Promise<Record<string, unknown>> {
   return verifyPayload(token, secret);
 }
+
+export interface MainToolsCapability {
+  kind: 'main-tools';
+  userId: string;
+  conversationId: string;
+  traceId: string;
+}
+
+const mainToolsSchema = z.object({
+  kind: z.literal('main-tools'),
+  userId: z.string().min(1),
+  conversationId: z.string().min(1),
+  traceId: z.string().min(1),
+});
+
+export async function signMainToolsToken(
+  userId: string,
+  conversationId: string,
+  traceId: string,
+  secret: string,
+  ttlSeconds = 1800,
+): Promise<string> {
+  return sign(
+    { kind: 'main-tools', userId, conversationId, traceId },
+    `${userId}:${conversationId}`,
+    secret,
+    ttlSeconds,
+  );
+}
+
+export async function verifyMainToolsToken(token: string, secret: string): Promise<MainToolsCapability> {
+  const payload = await verifyPayload(token, secret);
+  const parsed = mainToolsSchema.safeParse(payload);
+  if (!parsed.success) throw new ApiError('UNAUTHORIZED', 'Invalid main tools token');
+  return parsed.data;
+}

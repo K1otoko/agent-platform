@@ -230,6 +230,98 @@ export const requestApprovalToolSchema = z
   })
   .strict();
 
+// ===== Bot registry / dispatch (V1: DSH + API runtimes) =====
+export const botRuntimeSchema = z.enum(['dsh', 'api', 'codex', 'claude-code']);
+export type BotRuntime = z.infer<typeof botRuntimeSchema>;
+
+export const botLimitsSchema = z
+  .object({
+    timeoutMs: z.number().int().min(100).max(1_800_000).optional(),
+    maxConcurrent: z.number().int().min(1).max(32).optional(),
+  })
+  .strict();
+
+export const botDefinitionInputSchema = z
+  .object({
+    id: z.string().regex(/^[a-z][a-z0-9-]{1,47}$/, 'Bot id must be a lowercase slug'),
+    name: z.string().min(1).max(80),
+    role: z.string().min(1).max(120),
+    description: z.string().min(1).max(2000),
+    capabilities: z.array(z.string().min(1).max(64)).max(20).default([]),
+    runtime: botRuntimeSchema,
+    runtimeConfig: z.record(z.string(), z.unknown()).default({}),
+    systemPrompt: z.string().max(12000).optional(),
+    skillRefs: z.array(z.string().min(1).max(200)).max(20).default([]),
+    allowedTools: z.array(z.string().min(1)).max(20).default([]),
+    environmentProfile: z.string().max(64).optional(),
+    limits: botLimitsSchema.default({}),
+    outputSchema: z.record(z.string(), z.unknown()).optional(),
+    enabled: z.boolean().default(true),
+  })
+  .strict();
+export type BotDefinitionInput = z.infer<typeof botDefinitionInputSchema>;
+
+export const botDefinitionUpdateSchema = z
+  .object({
+    name: z.string().min(1).max(80).optional(),
+    role: z.string().min(1).max(120).optional(),
+    description: z.string().min(1).max(2000).optional(),
+    capabilities: z.array(z.string().min(1).max(64)).max(20).optional(),
+    runtime: botRuntimeSchema.optional(),
+    runtimeConfig: z.record(z.string(), z.unknown()).optional(),
+    systemPrompt: z.string().max(12000).nullable().optional(),
+    skillRefs: z.array(z.string().min(1).max(200)).max(20).optional(),
+    allowedTools: z.array(z.string().min(1)).max(20).optional(),
+    environmentProfile: z.string().max(64).nullable().optional(),
+    limits: botLimitsSchema.optional(),
+    outputSchema: z.record(z.string(), z.unknown()).nullable().optional(),
+    enabled: z.boolean().optional(),
+  })
+  .strict()
+  .refine((value) => Object.keys(value).length > 0, { message: 'empty bot update' });
+export type BotDefinitionUpdateInput = z.infer<typeof botDefinitionUpdateSchema>;
+
+export const dispatchBotToolSchema = z
+  .object({
+    botId: z.string().min(1),
+    task: z.string().min(1).max(8000),
+    context: z.string().max(20000).optional(),
+    expectedOutput: z.string().max(4000).optional(),
+    timeoutMs: z.number().int().min(100).max(1_800_000).optional(),
+  })
+  .strict();
+
+export const waitBotsToolSchema = z
+  .object({
+    runIds: z.array(z.string().min(1)).min(1).max(6),
+    timeoutMs: z.number().int().min(100).max(1_800_000).optional(),
+  })
+  .strict();
+
+export const cancelBotToolSchema = z.object({ runId: z.string().min(1) }).strict();
+
+export const memorySearchToolSchema = z
+  .object({
+    q: z.string().max(1000).optional(),
+    topic: z.string().max(64).optional(),
+    limit: z.number().int().min(1).max(50).optional(),
+  })
+  .strict();
+
+export const botDispatchSchema = z
+  .object({
+    userId: z.string().min(1),
+    conversationId: z.string().min(1),
+    botId: z.string().min(1),
+    task: z.string().min(1).max(8000),
+    context: z.string().max(20000).optional(),
+    expectedOutput: z.string().max(4000).optional(),
+    timeoutMs: z.number().int().min(100).max(1_800_000).optional(),
+    traceId: z.string().min(1).optional(),
+  })
+  .strict();
+export type BotDispatchInput = z.infer<typeof botDispatchSchema>;
+
 export const providerConfigSchema = z.object({
   provider: z.enum(['mock', 'openai', 'anthropic', 'deepseek', 'openai-compatible']),
   model: z.string().min(1),

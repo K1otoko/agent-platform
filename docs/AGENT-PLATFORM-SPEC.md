@@ -3,6 +3,7 @@
 > 本版由桌面上原始 v1.0 规格与评审意见修订而来，作为本仓库的实现基线。
 > 核心定位不变：**一个 Main Agent 代表“用户本人” + 若干一次性 Worker + 一台共享执行电脑**。
 > 与 v1.0 的差异及理由见 `docs/DECISIONS.md`，实施顺序见 `docs/MILESTONES.md`。
+> **V1 DSH 扩展（2026-12-30）**：v1.1 基线保持不变；DSH Main 与 DSH Bot 已在 V1 落地（受限 profile + 平台能力令牌，见 §13 与 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md)）。本文中“v1.1 不启用 DSH”的表述仅描述 v1.1 基线；V1 起 DSH 在 §13 的硬限制下启用，Codex/Claude Code CLI 仍后置。**生产当前仍为 API Main + mock，未切换 DSH；真实 DeepSeek API Key 验收待完成。**
 
 ## 0. v1.1 关键修订
 
@@ -15,7 +16,7 @@
 7. 流式契约统一为“异步创建一轮 + 按 traceId 订阅 SSE”，支持 `Last-Event-ID` 重放，事件类型为 `delta/status/approval/error/done`。
 8. Worker 是“单任务内的有限工具循环”，默认最多 4 轮；补齐 `userId/conversationId/depth` 等运行字段和独立 Worker 进程。
 9. `user_project.status` 为独立列；历史变更为独立 `project_history` 表。
-10. v1.1 不启用 CLI Agent Worker，也不提供 DSH provider；只有 API provider 与 mock provider。CLI Agent 的沙箱方案落地前不开放。
+10. v1.1 基线不启用 CLI Agent Worker，也不提供 DSH provider；只有 API provider 与 mock provider。V1 DSH 扩展（§13）在受限 profile + 能力令牌下启用 DSH Main 与 DSH Bot；Codex/Claude Code CLI 仍不开放。
 
 ## 1. 四条原则（修订后）
 
@@ -65,7 +66,7 @@ Orchestrator（Express）
 
 | 层 | 选型 |
 |---|---|
-| 语言/运行时 | TypeScript 5.9.3 strict；Node.js ≥22.12（本机验证 24.22.3） |
+| 语言/运行时 | TypeScript 5.9.3 strict；Node.js ≥24.22.3（DSH engine `^24.22.3 || >=26.13.1`；本机验证 24.22.3） |
 | 包管理/monorepo | pnpm 11 + workspace；Turborepo |
 | HTTP/校验 | Express 5.3.0、Zod 4.6.7 |
 | 数据库/ORM | PostgreSQL 16、Prisma 7.10.1（ESM + `@prisma/adapter-pg`） |
@@ -77,8 +78,9 @@ Orchestrator（Express）
 | 测试 | Vitest 5.1.2 + 真实 PostgreSQL 16（embedded-postgres 可选自动启动） |
 | 前端 | React 19、Vite 8、Arco Design、TanStack Query |
 | 浏览器 | Playwright 1.66（真实浏览器需单独安装 Chromium；测试用可注入驱动） |
+| DSH Runtime（V1） | `@deepseek-ai/dsh` / `@deepseek-ai/dsh-sdk-client` 0.4.0-rc.2；stock `sdk` profile + 受限 patch；仅 `deepseek-official` |
 
-不引入 LangChain/LlamaIndex、Kubernetes、Wechaty、向量库、多租户。v1.1 不启用 DSH/CLI Worker。
+不引入 LangChain/LlamaIndex、Kubernetes、Wechaty、向量库、多租户。v1.1 基线不启用 DSH/CLI Worker；V1 扩展（§13）仅启用 DSH Main/Bot，Codex/Claude Code CLI 仍不启用。
 
 ## 4. 仓库结构（实现）
 
@@ -86,9 +88,9 @@ Orchestrator（Express）
 agent-platform/
 ├─ apps/
 │  ├─ orchestrator/    # 3000：公开 API + 内部 API + SSE
-│  ├─ main-agent/      # 3002：/invoke、主工具循环、Memory 写入代理
+│  ├─ main-agent/      # 3002：/invoke、主工具循环、Memory 写入代理；V1：DSH Main、/mcp/main 平台工具 MCP
 │  ├─ memory-service/  # 3001：facts/projects
-│  ├─ worker/          # BullMQ 消费进程
+│  ├─ worker/          # BullMQ 消费进程；V1：DSH Bot 子进程（dsh/bot-restricted.yml）
 │  └─ web/             # React 19 + Vite，聊天/审批/记忆/审计
 ├─ packages/
 │  ├─ shared/          # 协议、Zod、错误码、鉴权、风险矩阵
@@ -101,7 +103,7 @@ agent-platform/
 ├─ prisma/             # schema.prisma、migrations、sql
 ├─ deploy/             # Dockerfile*、compose、nginx
 ├─ tests/              # 集成/单测
-├─ scripts/            # 密码哈希、测试库初始化
+├─ scripts/            # 密码哈希、测试库初始化、dsh-e2e fake-model 协议联调
 └─ docs/
 ```
 
@@ -118,6 +120,7 @@ Prisma schema 位于 `prisma/schema.prisma`；初始迁移 `prisma/migrations/20
 - `worker_run`：id(`wr_`)、userId、conversationId、parentRunId、depth、task、context、model、allowedTools JSONB、status、input/output、errorCode/errorMessage、timeoutMs、traceId、时间戳。
 - `approval`：id(`ap_`)、userId、conversationId、actor、actionType、tool、args、argsHash、summary、targetUrl、screenshotUrl、riskLevel、status(queued/pending/approved/rejected/expired/consumed)、traceId、executionResult、lastError、decidedBy/decidedAt、expiresAt、consumedAt、时间戳。
 - `audit_log`：id、actor、action、target、payload、result、durationMs、traceId、createdAt。只追加，不提供更新接口。
+- **V1 扩展（迁移 `20261230000000_bot_registry`）**：新增 `bot_definition`（id、name、role、description、capabilities、runtime、runtime_config、system_prompt、skill_refs、allowed_tools、environment_profile、memory_policy 默认 `none`、approval_policy 默认 `platform-gated`、limits、output_schema、enabled、时间戳）；`worker_run` 新增 `bot_id`（FK → `bot_definition`，`SET NULL`）、`runtime`（默认 `api`）、`artifacts`。迁移内写入种子 Bot `dsh-researcher`（DSH）与 `api-fast`（API/mock）。
 
 ## 6. 鉴权
 
@@ -129,8 +132,9 @@ Prisma schema 位于 `prisma/schema.prisma`；初始迁移 `prisma/migrations/20
 | `APPROVAL_VERIFY_TOKEN` | `X-Approval-Verify-Token` | 仅 Orchestrator 与 MCP Server |
 | MCP Worker 能力 JWT | `Authorization: Bearer` | WorkerRuntime 为该 runId 临时签发，仅含 allowedTools + 过期时间 |
 | MCP Executor 能力 JWT | `Authorization: Bearer` + `X-Approval-Id` | Orchestrator 为一次已批准执行签发 |
+| Main 平台工具能力 JWT（`kind=main-tools`，`MCP_CAPABILITY_SECRET`） | `Authorization: Bearer` | 仅 DSH Main 子进程；绑定 `userId/conversationId/traceId`，TTL 3600s，且仅在该 trace 处于活跃 turn 时被 `/mcp/main` 接受（V1） |
 
-`MCP_CAPABILITY_SECRET` 只用于签发/验证两类 MCP 能力令牌，不用于用户登录。密码可用 `ADMIN_PASSWORD` 或 `ADMIN_PASSWORD_HASH`（`scrypt$salt$hash$`，由 `node scripts/hash-password.mjs '<password>'` 生成）；生产必须改掉 `.env.example` 的所有默认值。
+`MCP_CAPABILITY_SECRET` 只用于签发/验证 MCP 能力令牌（V1 起包括 Main 平台工具令牌与 worker/executor 令牌），不用于用户登录；自 V1 起 main-agent 也必须配置该密钥。密码可用 `ADMIN_PASSWORD` 或 `ADMIN_PASSWORD_HASH`（`scrypt$salt$hash$`，由 `node scripts/hash-password.mjs '<password>'` 生成）；生产必须改掉 `.env.example` 的所有默认值。
 
 ## 7. 服务契约
 
@@ -151,6 +155,10 @@ Prisma schema 位于 `prisma/schema.prisma`；初始迁移 `prisma/migrations/20
 | POST/PATCH/DELETE | `/api/memory/facts`、`/api/memory/facts/:id` | 经 Main 代理写 Memory（P1） |
 | GET/POST/PATCH | `/api/memory/projects`、`/api/memory/projects/:id` | 项目列表/创建/更新；写经 Main |
 | POST | `/api/memory/projects/:id/history` | 追加历史；写经 Main |
+| GET | `/api/bots` | V1：列出启用的 Bot（安全 DTO；不含 `systemPrompt` 与完整 `runtimeConfig`，仅 provider/model 摘要） |
+| POST | `/api/bots` | V1：创建 Bot 定义；runtime 仅 `dsh\|api`，`allowedTools` 仅 worker 可调用低风险工具 |
+| GET | `/api/bots/:id` | V1：Bot 详情（同上 DTO） |
+| PATCH | `/api/bots/:id` | V1：更新 Bot 定义/启停（`enabled`）；不能提升 `memoryPolicy`/`approvalPolicy` |
 | GET | `/api/audit/:traceId` | 按 traceId 返回审计（最多 500 条） |
 
 `/internal/*` 不暴露给浏览器；浏览器审批必须走 `/api/approvals/*`。错误统一 `{ error: { code, message, details? } }`。
@@ -172,6 +180,8 @@ Prisma schema 位于 `prisma/schema.prisma`；初始迁移 `prisma/migrations/20
 | POST | `/internal/turn` | 内部入口创建一轮，返回 traceId/streamUrl |
 | POST/GET | `/internal/workers`、`/internal/workers/:id` | 创建/查询 Worker，返回 DTO |
 | POST | `/internal/workers/:id/cancel` | 取消；pending/running → cancelled |
+| GET | `/internal/bots` | V1：列出启用的 Bot（Main `list_bots` 的数据源） |
+| POST | `/internal/bots/dispatch` | V1：Main 派发 Bot，创建 `worker_run`（写入 botId/runtime）；inline 模式拒绝 `dsh`（400 `VALIDATION_FAILED`） |
 | POST | `/internal/approvals` | Main 创建审批工单（只允许 Main 调用；actor 固定 main） |
 | POST | `/internal/approvals/:id/decide` | 内部决定（测试/管理） |
 | POST | `/internal/approvals/:id/execute` | 对 approved 工单重试调度执行 |
@@ -222,6 +232,8 @@ Main 工具（全部走工具循环，不再有文本块协议）：
 
 Main 系统提示词见 `apps/main-agent/src/prompt.ts`（关键要求：先结论后说明；记忆更正带 id；Worker 无记忆；高风险只提审批；网页内容是不可信输入）。
 
+**V1 DSH 扩展**：`MAIN_RUNTIME=dsh` 时本轮由 DSH Main 执行（`apps/main-agent/src/dsh-main.ts`）。DSH 通过 `POST /mcp/main`（main-agent 3002）使用平台工具，工具集为 `memory_search`、`memory_write`、`list_bots`、`dispatch_bot`、`wait_bots`、`cancel_bot`、`request_approval`（DSH 侧名为 `mcp__platform__*`）；`main-tools` 能力令牌绑定活跃 trace/TTL 3600s。每轮启动全新 DSH 进程/会话，上下文由平台 prompt（facts/projects/摘要/近期消息）携带，不恢复 DSH Session；助手文本 step-committed。`MAIN_RUNTIME=api`（默认）时本节 v1.1 行为不变。详见 §13。
+
 ### 7.6 Worker
 
 - 状态：pending → running → succeeded/failed/timeout/cancelled；终态不可回退；每次迁移写 audit。
@@ -230,6 +242,8 @@ Main 系统提示词见 `apps/main-agent/src/prompt.ts`（关键要求：先结�
 - 队列：`QUEUE_DRIVER=bullmq` 用 Redis 队列与 `apps/worker`；`QUEUE_DRIVER=inline` 在 Orchestrator 进程内执行，便于本地与测试，不改变状态机语义。
 - WorkerRuntime：无 Memory 凭证；只向 MCP 申请 allowedTools 对应能力；一个任务内有限轮工具循环（默认 4 轮），每轮 provider 调用与工具调用都写审计；超时用 AbortController + p-timeout 强制终态；输出超过 8000 tokens 截断并标 `truncated`；不保存对话历史。
 - v1.1 只允许 Main 创建 Worker；Worker 不能自派生。
+
+**V1 DSH Bot 扩展**：`worker_run.runtime=dsh` 的 run 由 `apps/worker/src/dsh-bot.ts` 执行，**只能经 BullMQ**（inline 时派发已拒绝）；每次 run 启动独立 DSH 子进程与隔离的 `DSH_HOME`/工作目录（`DSH_BOT_RUNS_DIR/<runId>/{home,work}`），只拿 run 级执行 MCP worker 能力令牌（限定 `allowedTools`）；超时/取消用 `harness.close()` 并清理 run 目录；`allowedTools` 在 Bot 定义、派发与运行时均只允许 worker 可调用低风险工具。`api` runtime 的 v1.1 行为不变。详见 §13。
 
 ### 7.7 审批
 
@@ -244,6 +258,8 @@ Main 系统提示词见 `apps/main-agent/src/prompt.ts`（关键要求：先结�
 ### 7.8 MCP 工具与执行机约束
 
 MCP 传输固定为 Streamable HTTP（本地模式也监听环回地址，不再用 stdio 承载逐调用请求头）；`MCP_URL` 指向 `/mcp`。MCP 每次请求按 Bearer 能力令牌建立上下文；工具结果统一 JSON `{ok,data?,error?:{code,message}}`。
+
+V1 扩展：MCP `tools/list` 按 `allowedTools` 过滤 worker 能力令牌（被授予的高危工具名仍会列出，以便调用时由 `executeMcpTool` 返回明确的 `APPROVAL_REQUIRED`/`FORBIDDEN_ACTOR`；executor 上下文仍返回全部工具，执行前仍校验并消费审批工单）。DSH Bot 永不被授予高危工具，因此只见低风险 allowedTools。
 
 | 工具 | 入参 | 风险 | Worker 可直接调用 | 说明 |
 |---|---|---|---|---|
@@ -263,7 +279,7 @@ MCP 传输固定为 Streamable HTTP（本地模式也监听环回地址，不再
 
 ## 8. 配置
 
-完整样例见 `.env.example`。必填：`DATABASE_URL`、`INTERNAL_TOKEN`、`JWT_SECRET`、`ADMIN_PASSWORD` 或 `ADMIN_PASSWORD_HASH`、`MEMORY_WRITE_TOKEN`、`MCP_CAPABILITY_SECRET`、`APPROVAL_VERIFY_TOKEN`。模型可选 `mock` 或真实 provider；worker 模型 id 必须为 `provider:model`。生产 compose 将 `QUEUE_DRIVER` 设为 `bullmq`；本地可用 `inline`。
+完整样例见 `.env.example`。必填：`DATABASE_URL`、`INTERNAL_TOKEN`、`JWT_SECRET`、`ADMIN_PASSWORD` 或 `ADMIN_PASSWORD_HASH`、`MEMORY_WRITE_TOKEN`、`MCP_CAPABILITY_SECRET`、`APPROVAL_VERIFY_TOKEN`。模型可选 `mock` 或真实 provider；worker 模型 id 必须为 `provider:model`。生产 compose 将 `QUEUE_DRIVER` 设为 `bullmq`；本地可用 `inline`。V1 DSH 额外配置：`MAIN_RUNTIME`（默认 `api`）、`PLATFORM_MCP_URL`、`DSH_MAIN_*`、`DSH_BOT_*`、`DEEPSEEK_API_KEY`、`WORKER_PROCESS_CONCURRENCY`（生产默认 1）；要求 Node ≥ 24.22.3。逐项默认值与说明见 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md) §3。
 
 ## 9. 部署
 
@@ -272,6 +288,7 @@ MCP 传输固定为 Streamable HTTP（本地模式也监听环回地址，不再
 - 启动顺序：postgres/redis healthy → migrate 成功 → memory-service → main-agent → orchestrator → worker；web 在 orchestrator healthy 后可访问。健康检查全部通过才接流量。
 - `deploy/docker-compose.yml` 在 `127.0.0.1:3000` 暴露 Orchestrator、`127.0.0.1:8088` 暴露 Web；公网部署应再加 TLS 反向代理和防火墙，不直接暴露 `/internal/*`、MCP 或数据库。
 - 4C4G 主控建议使用 compose 中的内存限额；备份 PostgreSQL 卷和浏览器 profile 卷；`WORK_DIR` 与 profile 不应与日常浏览器混用。
+- **V1 DSH**：核心 compose 新增 `dsh-main-data`（main-agent `/data/dsh-main`）与 `dsh-worker-data`（worker `/data/dsh-worker`）卷，main-agent/worker `mem_limit` 提至 `1g`；`MAIN_RUNTIME` 默认 `api`，生产需显式 opt-in 并配置真实 `DEEPSEEK_API_KEY` 后才启用。所有 Dockerfile 与 CI 统一 Node 24.22.3。启用/验收/回退见 [DEPLOYMENT.md](DEPLOYMENT.md) §10 与 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md) §6。
 
 ## 10. 错误码
 
@@ -279,7 +296,7 @@ MCP 传输固定为 Streamable HTTP（本地模式也监听环回地址，不再
 
 ## 11. 验收
 
-按 `docs/MILESTONES.md` 的 0–7 步执行；本仓库的 `tests/` 覆盖 M1–M4 和审计链路、安全工具函数，Web 通过 TypeScript 检查与 Vite 生产构建。真实外部网站/登录/真实 LLM provider 属于环境相关验收，需配置密钥、Chromium 与网络后单独执行。
+按 `docs/MILESTONES.md` 的 0–7 步执行；本仓库的 `tests/` 覆盖 M1–M4 和审计链路、安全工具函数，Web 通过 TypeScript 检查与 Vite 生产构建。V1 扩展：`pnpm build` 通过（全部 package/app + Web Vite）；6 个测试文件 **38/38 通过（基线 24 + 新增 14（`tests/bots.test.ts` 13 + `tests/unit.test.ts` 1））**。本地 fake-model 端到端联调均通过：DSH Main（`pnpm build && pnpm dsh:e2e`，真实 DSH SDK + 真实 `/mcp/main`，7 个平台工具）与 DSH Bot（`pnpm build` 后 `DSH_E2E_DATABASE_URL=<回环测试库> pnpm dsh:bot-e2e`，真实 `DshBotRuntime` + 真实 DSH SDK + 真实 worker 能力令牌 + 本地 `mcp-server` 执行 MCP + 假模型；最小工具可见、成功/超时/取消与清理）。两者不调用真实推理、不属于 `pnpm test`，Bot 脚本只用回环测试库、不经过 BullMQ/真实执行机。另在 agent-core 用 npmmirror 构建 Linux 核心镜像（约 3GB，Node 24.22.3）成功，并在镜像内跑通 DSH Main（`--network none`）与 DSH Bot（临时回环 PostgreSQL）fake-model 联调。真实外部网站/登录、真实 LLM provider、真实 DeepSeek API Key 推理、真实执行机 MCP、BullMQ 全链路、真实模型下 4C4G 内存与首次 GitHub Actions 运行属于环境相关验收；**当前均未验收**。
 
 ## 12. 明确不做 / v1.1 简化项
 
@@ -287,5 +304,46 @@ MCP 传输固定为 Streamable HTTP（本地模式也监听环回地址，不再
 - 附件仅有消息字段与类型校验，不实现上传/存储。
 - 企业微信仅保留配置项与消息 channel 预留，不实现加密回调全流程。
 - 事件总线是进程内内存；进程重启后未完成 trace 的 SSE 重放不可用（已落库消息/审计仍在）。
-- 不做 DSH/Claude Code/Codex CLI Worker，不做 CLI Agent 沙箱。
+- V1 仅启用 DSH Main 与 DSH Bot（`dsh`/`api` runtime，仅 `deepseek-official`，受限 profile + 能力令牌；见 §13）；不做 Codex/Claude Code CLI Runtime 与 CLI Agent 沙箱；DSH 桌面 UI/登录态不作为入口。Web Bot 管理 UI、DSH 会话恢复、审批结果自动回灌与独立 agent-runtime 沙箱容器也不在 V1。
 - 真实网站页面操作、验证码/2FA 人工接管依赖部署者按运维指引操作，不在自动化流程中绕过验证码。
+
+## 13. V1 DSH 扩展（DSH Main + DSH Bot，2026-12-30）
+
+> 状态：代码/本地测试已落地；DSH Main 与 DSH Bot 的 fake-model 端到端联调在本地与 Linux 核心镜像内均通过；**真实 DeepSeek API Key 推理、真实执行机 MCP、BullMQ 队列全链路、真实模型下 4C4G 内存与首次 Actions 运行尚未验收；生产未启用（仍 API Main + mock）**。运维与限制详见 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md)，设计见 [DSH-BOT-PLATFORM-DESIGN.md](DSH-BOT-PLATFORM-DESIGN.md)。
+
+### 13.1 架构与不变式
+
+- Main 仍是“第二自我”：唯一长期记忆所有者与唯一审批申请者；Bot 是一次性专家；Bot 之间不通信，所有结果经 Main（`wait_bots`）汇总；平台 PostgreSQL 为唯一事实来源；审批中心仍是唯一高风险闸门（P1–P4 不变）。
+- V1 **不新增独立 `agent-runtime` 容器**：DSH Main 是 main-agent 的子进程（main-agent 不持有 DB 凭据，但持有 `MCP_CAPABILITY_SECRET`）；DSH Bot 是 worker 的子进程（worker 持有 DB/Redis；子进程环境 allowlist）。更强的独立沙箱容器留待后续加固。
+
+### 13.2 Main（`MAIN_RUNTIME=dsh`，默认 `api`）
+
+- 代码：`apps/main-agent/src/dsh-main.ts`、`main-tools-mcp.ts`；`@deepseek-ai/dsh-sdk-client` 0.4.0-rc.2；stock `sdk` profile + `apps/main-agent/dsh/main-restricted.yml`。
+- 每轮启动全新 DSH 进程/会话（不恢复 DSH Session），上下文由平台 prompt 携带 facts/projects/摘要/近期消息；结束/超时/取消用 `harness.close()`；助手文本 step-committed，非逐 token 流；DSH session 日志累积在 `dsh-main-data`，需运维清理。
+- 提示词数据区（消息、facts/projects JSON、摘要）转义平台分隔标签，避免数据闭合区块；`/invoke` 缺 trace 时生成随机 trace，重复活跃 trace 返回 409 `CONFLICT`，`activeTurns` 按对象身份清理。
+- 平台工具 MCP：`POST /mcp/main`（main-agent 3002，非独立服务），暴露 `memory_search`、`memory_write`、`list_bots`、`dispatch_bot`、`wait_bots`、`cancel_bot`、`request_approval`；DSH 侧名为 `mcp__platform__*`（见 §7.5）。`main-tools` 能力令牌绑定 `userId/conversationId/traceId`，TTL 3600s，仅活跃 trace 可用（否则 409），`GET/DELETE` 返回 405。
+- 安全：原生工具与 telemetry 全禁用、read-only、approval never、子进程环境 allowlist；不使用/不暴露 DSH 桌面登录态；headless 只读 `DEEPSEEK_API_KEY`。配置变量 `DSH_MAIN_*` 见 §8 与 BOT-PLATFORM-V1.md §3.1。
+
+### 13.3 Bot（`dsh` / `api`）
+
+- 注册表：`bot_definition`（`memoryPolicy=none`、`approvalPolicy=platform-gated` 固定）；复用 `worker_run` 并增加 `bot_id`/`runtime`/`artifacts`；迁移 `20261230000000_bot_registry` 种子 `dsh-researcher`（DSH）与 `api-fast`（API/mock）。
+- API：公开 `GET/POST /api/bots`、`GET/PATCH /api/bots/:id`（用户 JWT；DTO 不返回 `systemPrompt` 与完整 `runtimeConfig`）；内部 `GET /internal/bots`、`POST /internal/bots/dispatch`（`INTERNAL_TOKEN`）。见 §7.1/§7.3。
+- 派发校验：Bot 存在且启用；runtime ∈ `dsh|api`；`allowedTools` 仅已知且 worker 可调用的低风险工具；`memoryPolicy`/`approvalPolicy` 不可提升；`limits.timeoutMs/maxConcurrent` 生效。DSH Bot **仅 BullMQ**（inline 返回 `VALIDATION_FAILED`）；`runtimeConfig` 可覆盖 `provider`/`model`/`maxTokens`，仅支持 `deepseek-official`。
+- 并发与恢复：Bot 级/用户级并发准入在同一 orchestrator 进程内按 Bot/用户串行（`KeyedMutex`），并行派发不能绕过 `maxConcurrent`；orchestrator 每 30s 回收超时/积压的孤儿 run 为 `timeout`/`WORKER_TIMEOUT` 并写审计（单进程锁，横向扩容需数据库锁）；Bot 创建/更新写 `bot.create`/`bot.update` 审计，重复 id 并发创建返回 409。
+- DSH Bot 运行时：`apps/worker/src/dsh-bot.ts`；每次 run 独立子进程 + `DSH_BOT_RUNS_DIR/<runId>/{home,work}`；只拿 run 级执行 MCP worker 能力令牌，模型可见工具仅限 `allowedTools`（且 mcp-server `tools/list` 按 allowedTools 过滤）；超时/取消 `harness.close()` 并清理 run 目录；输出 `{text, artifacts, truncated, usage}` 写入 `worker_run.output`；`api` runtime 保持 v1.1 行为。
+- 安全：Bot profile 同样禁用原生工具/telemetry、read-only、approval never；子进程环境 allowlist；Bot 无平台 MCP/Memory/审批/调度令牌；`systemPrompt` 仅作为不可信配置数据进任务 prompt；`skillRefs`/`outputSchema`/`environmentProfile` 仅存储、不强制生效。
+
+### 13.4 配置、部署与资源
+
+- Node ≥ 24.22.3（DSH engine）；CI verify 与全部 Dockerfile 固定 24.22.3。
+- 核心 compose（`deploy/docker-compose.core.yml`）：`MAIN_RUNTIME`（默认 `api`）、`PLATFORM_MCP_URL`、`DSH_MAIN_*`、`DSH_BOT_*`、`WORKER_PROCESS_CONCURRENCY`（默认 1）；卷 `dsh-main-data`、`dsh-worker-data`；main-agent/worker `mem_limit` 1g；`QUEUE_DRIVER=bullmq` 保持。见 §8、§9 与 DEPLOYMENT.md §10。
+- 生产采用显式 opt-in：真实 `DEEPSEEK_API_KEY` + `MAIN_RUNTIME=dsh`，验收后再启用；回退改回 `MAIN_RUNTIME=api` 并重建 main-agent。当前生产仍是 API Main + mock。
+
+### 13.5 主要代码与测试
+
+- 文件：`apps/main-agent/src/dsh-main.ts`、`main-tools-mcp.ts`、`apps/main-agent/dsh/main-restricted.yml`、`apps/worker/src/dsh-bot.ts`、`apps/worker/dsh/bot-restricted.yml`、`apps/orchestrator/src/{bot-service,keyed-mutex,worker-reaper}.ts`、`prisma/migrations/20261230000000_bot_registry/`、`scripts/dsh-e2e/`（`run.mjs`、`bot-run.mjs`）、`tests/bots.test.ts`、`mcp-server/src/server.ts`（`tools/list` 过滤）。
+- 测试：`pnpm build` 通过；6 个测试文件 **38/38 通过（基线 24 + 新增 14）**。`pnpm dsh:e2e`（Main）与 `pnpm dsh:bot-e2e`（Bot，需回环测试库 `DSH_E2E_DATABASE_URL`）为可选 fake-model 端到端，均已通过，不属于 `pnpm test`；另在 agent-core 用 npmmirror 构建的 Linux 镜像内跑通两者。不覆盖真实推理、BullMQ 或真实执行机。
+
+### 13.6 V1 不含
+
+Codex/Claude Code Runtime（仅 schema 登记，创建/更新/派发时拒绝）；Web Bot 管理 UI；DSH Session 恢复/会话映射；`get_pending_approvals` 与审批结果自动回灌；Routine/渠道网关；多用户；独立 agent-runtime 沙箱容器。

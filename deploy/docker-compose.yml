@@ -2,6 +2,8 @@ name: agent-platform
 
 # Provider settings shared by Main Agent, Orchestrator (summarizer) and Worker.
 # Secrets are passed explicitly per service so a Worker never receives memory/JWT/admin credentials.
+# Single-machine demo compose. V1 DSH Main / Bots are opt-in (MAIN_RUNTIME defaults to api);
+# real DSH runs need DEEPSEEK_API_KEY. Production uses deploy/docker-compose.core.yml.
 x-provider-env: &provider-env
   LOG_LEVEL: ${LOG_LEVEL:-info}
   MAIN_PROVIDER: ${MAIN_PROVIDER:-mock}
@@ -101,6 +103,20 @@ services:
       MEMORY_WRITE_TOKEN: ${MEMORY_WRITE_TOKEN:?MEMORY_WRITE_TOKEN is required}
       MEMORY_SERVICE_URL: http://memory-service:3001
       ORCHESTRATOR_URL: http://orchestrator:3000
+      # V1 DSH Main is opt-in; default api keeps the existing LLM API loop.
+      MAIN_RUNTIME: ${MAIN_RUNTIME:-api}
+      MCP_CAPABILITY_SECRET: ${MCP_CAPABILITY_SECRET:?MCP_CAPABILITY_SECRET is required}
+      PLATFORM_MCP_URL: ${PLATFORM_MCP_URL:-http://127.0.0.1:3002/mcp/main}
+      DSH_MAIN_HOME: ${DSH_MAIN_HOME:-/data/dsh-main/home}
+      DSH_MAIN_WORKSPACE: ${DSH_MAIN_WORKSPACE:-/data/dsh-main/work}
+      DSH_MAIN_PATCH: ${DSH_MAIN_PATCH:-apps/main-agent/dsh/main-restricted.yml}
+      DSH_MAIN_PROVIDER: ${DSH_MAIN_PROVIDER:-deepseek-official}
+      DSH_MAIN_MODEL: ${DSH_MAIN_MODEL:-deepseek-flash}
+      DSH_MAIN_MAX_TOKENS: ${DSH_MAIN_MAX_TOKENS:-8192}
+      DSH_MAIN_INITIALIZE_TIMEOUT_MS: ${DSH_MAIN_INITIALIZE_TIMEOUT_MS:-30000}
+      DSH_MAIN_TIME_ZONE: ${DSH_MAIN_TIME_ZONE:-Asia/Shanghai}
+    volumes:
+      - dsh-main-data:/data/dsh-main
     depends_on:
       memory-service:
         condition: service_healthy
@@ -110,7 +126,8 @@ services:
       timeout: 5s
       retries: 10
     restart: unless-stopped
-    mem_limit: 384m
+    # DSH Main (opt-in) runs a child process per turn and needs more than the API loop.
+    mem_limit: 1g
 
   orchestrator:
     image: agent-platform:local
@@ -164,9 +181,20 @@ services:
       <<: *provider-env
       DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/agent
       REDIS_URL: redis://redis:6379
-      WORKER_PROCESS_CONCURRENCY: ${WORKER_PROCESS_CONCURRENCY:-2}
+      # DSH Bot runs spawn a DSH child process; 1 is the safer default.
+      WORKER_PROCESS_CONCURRENCY: ${WORKER_PROCESS_CONCURRENCY:-1}
       MCP_URL: ${MCP_URL:-http://mcp-server:8080/mcp}
       MCP_CAPABILITY_SECRET: ${MCP_CAPABILITY_SECRET:?MCP_CAPABILITY_SECRET is required}
+      # V1 DSH Bot runtime (execution MCP only; isolated DSH home/work per run).
+      DSH_BOT_PATCH: ${DSH_BOT_PATCH:-apps/worker/dsh/bot-restricted.yml}
+      DSH_BOT_RUNS_DIR: ${DSH_BOT_RUNS_DIR:-/data/dsh-worker/runs}
+      DSH_BOT_PROVIDER: ${DSH_BOT_PROVIDER:-deepseek-official}
+      DSH_BOT_MODEL: ${DSH_BOT_MODEL:-deepseek-flash}
+      DSH_BOT_MAX_TOKENS: ${DSH_BOT_MAX_TOKENS:-8192}
+      DSH_BOT_INITIALIZE_TIMEOUT_MS: ${DSH_BOT_INITIALIZE_TIMEOUT_MS:-30000}
+      DSH_BOT_TIME_ZONE: ${DSH_BOT_TIME_ZONE:-Asia/Shanghai}
+    volumes:
+      - dsh-worker-data:/data/dsh-worker
     depends_on:
       postgres:
         condition: service_healthy
@@ -175,7 +203,7 @@ services:
       migrate:
         condition: service_completed_successfully
     restart: unless-stopped
-    mem_limit: 384m
+    mem_limit: 1g
 
   web:
     image: agent-platform-web:local
@@ -193,3 +221,5 @@ services:
 volumes:
   postgres-data:
   redis-data:
+  dsh-main-data:
+  dsh-worker-data:

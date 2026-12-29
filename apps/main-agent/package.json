@@ -11,9 +11,12 @@
     "start": "node --env-file-if-exists=../../.env dist/server.js"
   },
   "dependencies": {
+    "@deepseek-ai/dsh": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-sdk-client": "0.4.0-rc.2",
     "@agent-platform/llm": "workspace:*",
     "@agent-platform/memory-client": "workspace:*",
     "@agent-platform/shared": "workspace:*",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "express": "5.3.0",
     "pino": "10.4.0",
     "pino-http": "11.0.0",

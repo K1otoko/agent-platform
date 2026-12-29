@@ -13,7 +13,7 @@ export async function makeDb(): Promise<Db> {
 
 export async function resetDb(db: Db): Promise<void> {
   await db.$executeRawUnsafe(
-    'TRUNCATE TABLE audit_log, approval, worker_run, conversation_summary, message, conversation, project_history, user_project, user_fact RESTART IDENTITY CASCADE',
+    'TRUNCATE TABLE audit_log, approval, worker_run, bot_definition, conversation_summary, message, conversation, project_history, user_project, user_fact RESTART IDENTITY CASCADE',
   );
 }
 

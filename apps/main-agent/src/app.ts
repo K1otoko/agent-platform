@@ -1,6 +1,7 @@
-import { timingSafeEqual } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import express, { type Express, type NextFunction, type Request, type Response } from 'express';
 import { ZodError } from 'zod';
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {
   ApiError,
   appendProjectHistorySchema,
@@ -11,10 +12,14 @@ import {
   mainInvokeSchema,
   updateFactSchema,
   updateProjectSchema,
+  verifyMainToolsToken,
 } from '@agent-platform/shared';
 import { MemoryClient } from '@agent-platform/memory-client';
 import type { LlmProvider } from '@agent-platform/llm';
 import { MainAgent } from './agent.js';
+import { DshMainAgent } from './dsh-main.js';
+import { createMainToolsMcpServer } from './main-tools-mcp.js';
+import type { MainToolOptions, ToolContext } from './tools.js';
 import type { MainConfig } from './config.js';
 
 export interface MainAppDeps {
@@ -50,17 +55,27 @@ export function createMainApp(deps: MainAppDeps): Express {
     internalToken: deps.config.internalToken,
     mainToken: deps.config.memoryWriteToken,
   });
-  const agent = new MainAgent({
-    provider: deps.provider,
-    maxToolRounds: deps.config.maxToolRounds,
+  const toolOptions: MainToolOptions = {
     memory,
     orchestratorUrl: deps.config.orchestratorUrl,
     internalToken: deps.config.internalToken,
     workerWaitMs: deps.config.workerWaitMs,
+  };
+  const agent = new MainAgent({
+    provider: deps.provider,
+    maxToolRounds: deps.config.maxToolRounds,
+    ...toolOptions,
   });
+  const dshAgent = new DshMainAgent(deps.config);
+  const activeTurns = new Map<string, ToolContext>();
 
   app.get('/health', (_req, res) => {
-    res.json({ ok: true, service: 'main-agent', provider: deps.provider.id });
+    res.json({
+      ok: true,
+      service: 'main-agent',
+      runtime: deps.config.mainRuntime ?? 'api',
+      provider: deps.provider.id,
+    });
   });
 
   app.post('/internal/memory/facts', requireInternal(deps.config.internalToken), async (req, res) => {
@@ -106,6 +121,12 @@ export function createMainApp(deps: MainAppDeps): Express {
       next(error);
       return;
     }
+    const requestedTraceId = input.traceId ?? req.header('x-trace-id');
+    const traceId = requestedTraceId !== undefined && requestedTraceId.trim() !== '' ? requestedTraceId : randomUUID();
+    if (activeTurns.has(traceId)) {
+      next(new ApiError('CONFLICT', 'An active Main turn already uses this traceId'));
+      return;
+    }
     res.status(200);
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -124,9 +145,18 @@ export function createMainApp(deps: MainAppDeps): Express {
       if (closed || res.writableEnded) return;
       res.write(formatSse(event));
     };
+    const toolContext: ToolContext = {
+      userId: input.userId,
+      conversationId: input.conversationId,
+      traceId,
+      emit,
+      signal: controller.signal,
+    };
+    activeTurns.set(traceId, toolContext);
     try {
-      await agent.run(
-        { ...input, ...(req.header('x-trace-id') ? { traceId: req.header('x-trace-id') } : {}) },
+      const runner = (deps.config.mainRuntime ?? 'api') === 'dsh' ? dshAgent : agent;
+      await runner.run(
+        { ...input, traceId },
         emit,
         controller.signal,
       );
@@ -136,9 +166,60 @@ export function createMainApp(deps: MainAppDeps): Express {
         emit({ type: 'error', code: apiError.code, message: apiError.message });
       }
     } finally {
+      if (activeTurns.get(traceId) === toolContext) activeTurns.delete(traceId);
       if (!res.writableEnded) res.end();
     }
   });
+
+  app.post('/mcp/main', async (req, res) => {
+    const secret = deps.config.mcpCapabilitySecret ?? '';
+    const header = req.header('authorization') ?? '';
+    const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+    let capability;
+    try {
+      if (secret === '' || token === '') throw new ApiError('UNAUTHORIZED', 'Main tools MCP is not configured or token is missing');
+      capability = await verifyMainToolsToken(token, secret);
+    } catch (error) {
+      const apiError = error instanceof ApiError ? error : new ApiError('UNAUTHORIZED', 'Invalid main tools token');
+      res.status(apiError.status).json(errorBody(apiError.code, apiError.message));
+      return;
+    }
+    const toolContext = activeTurns.get(capability.traceId);
+    if (
+      toolContext === undefined ||
+      toolContext.userId !== capability.userId ||
+      toolContext.conversationId !== capability.conversationId
+    ) {
+      res.status(409).json({ error: { code: 'TURN_INACTIVE', message: 'No active Main turn matches this capability token' } });
+      return;
+    }
+    const server = createMainToolsMcpServer({ options: toolOptions, ctx: toolContext });
+    const transport = new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+    });
+    res.on('close', () => {
+      void transport.close();
+      void server.close();
+    });
+    try {
+      await server.connect(transport);
+      await transport.handleRequest(req, res, req.body);
+    } catch (error) {
+      if (!res.headersSent) {
+        const apiError = error instanceof ApiError ? error : new ApiError('INTERNAL_ERROR', error instanceof Error ? error.message : 'Main tools MCP failed');
+        res.status(apiError.status).json(errorBody(apiError.code, apiError.message));
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    }
+  });
+
+  const mcpMethodNotAllowed = (_req: Request, res: Response): void => {
+    res.status(405).json({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed' }, id: null });
+  };
+  app.get('/mcp/main', mcpMethodNotAllowed);
+  app.delete('/mcp/main', mcpMethodNotAllowed);
 
   app.use((_req, _res, next) => next(new ApiError('NOT_FOUND', 'Route not found')));
 

@@ -1,6 +1,8 @@
 name: agent-platform-core
 
 # Production core for the Tencent 4C4G host. Web is served by the Aliyun nginx gateway.
+# V1 DSH Main / DSH Bots are opt-in (MAIN_RUNTIME defaults to api). Enabling them needs a
+# real DEEPSEEK_API_KEY and memory headroom on the 4C4G host; see docs/BOT-PLATFORM-V1.md.
 x-provider-env: &provider-env
   LOG_LEVEL: ${LOG_LEVEL:-info}
   MAIN_PROVIDER: ${MAIN_PROVIDER:-mock}
@@ -96,6 +98,23 @@ services:
       MEMORY_WRITE_TOKEN: ${MEMORY_WRITE_TOKEN:?MEMORY_WRITE_TOKEN is required}
       MEMORY_SERVICE_URL: http://memory-service:3001
       ORCHESTRATOR_URL: http://orchestrator:3000
+      # V1 DSH Main is opt-in: keep the default api to preserve the existing LLM API loop.
+      MAIN_RUNTIME: ${MAIN_RUNTIME:-api}
+      # Signs/verifies the Main-tools MCP capability token bound to the active trace.
+      MCP_CAPABILITY_SECRET: ${MCP_CAPABILITY_SECRET:?MCP_CAPABILITY_SECRET is required}
+      PLATFORM_MCP_URL: ${PLATFORM_MCP_URL:-http://127.0.0.1:3002/mcp/main}
+      # DSH Main state. One DSH child process runs per platform turn and is closed
+      # at the end of the turn (the SDK has no per-session cancel RPC).
+      DSH_MAIN_HOME: ${DSH_MAIN_HOME:-/data/dsh-main/home}
+      DSH_MAIN_WORKSPACE: ${DSH_MAIN_WORKSPACE:-/data/dsh-main/work}
+      DSH_MAIN_PATCH: ${DSH_MAIN_PATCH:-apps/main-agent/dsh/main-restricted.yml}
+      DSH_MAIN_PROVIDER: ${DSH_MAIN_PROVIDER:-deepseek-official}
+      DSH_MAIN_MODEL: ${DSH_MAIN_MODEL:-deepseek-flash}
+      DSH_MAIN_MAX_TOKENS: ${DSH_MAIN_MAX_TOKENS:-8192}
+      DSH_MAIN_INITIALIZE_TIMEOUT_MS: ${DSH_MAIN_INITIALIZE_TIMEOUT_MS:-30000}
+      DSH_MAIN_TIME_ZONE: ${DSH_MAIN_TIME_ZONE:-Asia/Shanghai}
+    volumes:
+      - dsh-main-data:/data/dsh-main
     depends_on:
       memory-service:
         condition: service_healthy
@@ -105,7 +124,9 @@ services:
       timeout: 5s
       retries: 10
     restart: unless-stopped
-    mem_limit: 384m
+    # DSH Main spawns a child process per turn and needs headroom beyond the old API loop.
+    # 4C4G host: main-agent + worker limits sum to 2g; DSH is opt-in, monitor RSS/swap.
+    mem_limit: 1g
 
   orchestrator:
     image: agent-platform:local
@@ -115,6 +136,7 @@ services:
       PORT: 3000
       DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/agent
       REDIS_URL: redis://redis:6379
+      # DSH Bots require BullMQ. inline mode is local/test only and rejects dsh dispatch.
       QUEUE_DRIVER: bullmq
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:?INTERNAL_TOKEN is required}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
@@ -159,9 +181,22 @@ services:
       <<: *provider-env
       DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/agent
       REDIS_URL: redis://redis:6379
-      WORKER_PROCESS_CONCURRENCY: ${WORKER_PROCESS_CONCURRENCY:-2}
+      # DSH Bot runs spawn a DSH child process per run; 1 is the safer production default.
+      WORKER_PROCESS_CONCURRENCY: ${WORKER_PROCESS_CONCURRENCY:-1}
       MCP_URL: ${MCP_URL:?MCP_URL is required}
       MCP_CAPABILITY_SECRET: ${MCP_CAPABILITY_SECRET:?MCP_CAPABILITY_SECRET is required}
+      # V1 DSH Bot runtime. Bots only receive an execution-MCP worker capability token
+      # (no platform MCP, memory or approval credentials). Each run gets an isolated
+      # DSH home/work dir under DSH_BOT_RUNS_DIR; the harness is closed on timeout/cancel.
+      DSH_BOT_PATCH: ${DSH_BOT_PATCH:-apps/worker/dsh/bot-restricted.yml}
+      DSH_BOT_RUNS_DIR: ${DSH_BOT_RUNS_DIR:-/data/dsh-worker/runs}
+      DSH_BOT_PROVIDER: ${DSH_BOT_PROVIDER:-deepseek-official}
+      DSH_BOT_MODEL: ${DSH_BOT_MODEL:-deepseek-flash}
+      DSH_BOT_MAX_TOKENS: ${DSH_BOT_MAX_TOKENS:-8192}
+      DSH_BOT_INITIALIZE_TIMEOUT_MS: ${DSH_BOT_INITIALIZE_TIMEOUT_MS:-30000}
+      DSH_BOT_TIME_ZONE: ${DSH_BOT_TIME_ZONE:-Asia/Shanghai}
+    volumes:
+      - dsh-worker-data:/data/dsh-worker
     depends_on:
       postgres:
         condition: service_healthy
@@ -170,8 +205,12 @@ services:
       migrate:
         condition: service_completed_successfully
     restart: unless-stopped
-    mem_limit: 384m
+    # DSH Bot child processes run inside the worker container; 1g gives the worker
+    # headroom for one DSH run at a time on the 4C4G core host.
+    mem_limit: 1g
 
 volumes:
   postgres-data:
   redis-data:
+  dsh-main-data:
+  dsh-worker-data:
