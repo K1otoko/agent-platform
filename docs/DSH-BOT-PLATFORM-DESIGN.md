@@ -1,16 +1,16 @@
 # 个人 Agent 平台 · DSH Runtime + Bot 编队完整设计方案
 
-> **状态**：方案稿 v0.1（2026-12-30）。**V1（DSH Main + DSH Bot 主链路）已按本方案在本地落地**，实施状态与偏差见下方“实施状态（V1）”；Codex/Claude Code、渠道、Routine 等后续阶段未实施。
-> **当前线上**：仍运行 v1.1 的自研 API Agent Loop（mock provider），**未切换到 DSH**；V1 生产启用需显式 opt-in 并完成真实 DeepSeek API Key 验收（见 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md)）。
+> **状态**：方案稿 v0.1（2026-12-30）。**V1（DSH Main + DSH Bot 主链路）已按本方案落地、部署到生产并通过真实 Key 验收**，实施状态与偏差见下方“实施状态（V1）”；Codex/Claude Code、渠道、Routine 等后续阶段未实施。
+> **当前线上**：核心机已启用 `MAIN_RUNTIME=dsh` + 真实 DeepSeek Key，DSH Main 已在线（2026-12-30 首次 Actions 全链路部署并验收；见 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md) 与 [DEPLOYMENT.md](DEPLOYMENT.md)）。`MAIN_PROVIDER=mock` 仅保留为旧 API 回退配置。
 > **本方案要解决的核心变化**：从“自研 API Agent Loop + 通用 Worker”，升级为“有长期记忆的 Main + 可自动调度的专家 Bot 编队；Bot 可以分别使用 DSH、Codex、Claude 等不同 Runtime”。
 
 ---
 
 ## 实施状态（V1，2026-12-30）
 
-> 操作/配置/安全边界/限制见 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md)；决策见 [DECISIONS.md](DECISIONS.md) 第 21–31 条；规格扩展见 [AGENT-PLATFORM-SPEC.md](AGENT-PLATFORM-SPEC.md) §13。**设计正文保留不变**，以下只记录 V1 实际落地与偏差。
+> 操作/配置/安全边界/限制见 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md)；决策见 [DECISIONS.md](DECISIONS.md) 第 21–32 条；规格扩展见 [AGENT-PLATFORM-SPEC.md](AGENT-PLATFORM-SPEC.md) §13。**设计正文保留不变**，以下只记录 V1 实际落地与偏差。
 
-**总体**：V1 实现 Phase 1 的核心——DSH Main + Bot 注册表/派发 + DSH Bot（仅 `dsh` 与保留的 `api` runtime）；Codex/Claude Code 未接入；生产未切换（`MAIN_RUNTIME` 默认 `api` + mock）。本地验证：`pnpm build` 通过；全量 **38/38 测试通过（基线 24 + 新增 14）**；DSH Main 与 DSH Bot 的 fake-model 端到端联调均通过（均为可选脚本，不属于 `pnpm test`）。另在 agent-core 上用 npmmirror 构建 Linux 核心镜像（约 3GB）成功，镜像内两类 fake-model 联调通过。**真实 DeepSeek API Key 推理、真实执行机 MCP、BullMQ 全链路、真实模型下 4C4G 内存与首次 Actions 运行尚未验收。**
+**总体**：V1 实现 Phase 1 的核心——DSH Main + Bot 注册表/派发 + DSH Bot（仅 `dsh` 与保留的 `api` runtime）；Codex/Claude Code 未接入。**生产已部署并启用 DSH**（核心机 `MAIN_RUNTIME=dsh`，真实 DeepSeek Key；`MAIN_PROVIDER=mock` 仅旧 API 回退占位）。本地验证：`pnpm build` 通过；全量 **38/38 测试通过（基线 24 + 新增 14）**；DSH Main / DSH Bot fake-model 联调与 Linux 核心镜像验证均通过。**2026-12-30 首次 GitHub Actions 全链路部署成功，真实 Key 生产验收通过**：普通对话（usage 2860/26）、记忆写入 + 跨会话召回、`dsh-researcher` 真实派发 run `wr_2g6drcewm1sbazf90i`（succeeded，真实只读浏览 example.com，usage 8933/454，审计含 `dsh.turn`）、`request_approval` 工单 `ap_l9zrz65u7jkb77tivs` 创建后拒绝未执行；验收记忆已删除、无残留 DSH 进程/run 目录；核心机内存约 1146/3718MiB。**高并发/长时间压测、真实 Key 失败/超时/取消边界与回退演练尚未完成。**
 
 ### 设计 → 实现对照
 
@@ -46,10 +46,12 @@
 - [x] DSH Main fake-model E2E：`pnpm build && pnpm dsh:e2e`（真实 DSH SDK + 真实 `/mcp/main`；7 个平台工具；memory/bots/approval 调用与 SSE `status/approval/delta/done`；`E2E_PASS`）
 - [x] DSH Bot fake-model E2E：`pnpm build` 后 `DSH_E2E_DATABASE_URL=<回环测试库> pnpm dsh:bot-e2e`（真实 `DshBotRuntime` + 真实 DSH SDK + 真实 worker 能力令牌 + 本地 `mcp-server` 执行 MCP + 假模型；`file_read`/`file_write` 最小可见、工具调用成功、成功/超时/取消终态与目录清理）
 - [x] Linux/Docker 核心镜像构建（agent-core，`NPM_REGISTRY=https://registry.npmmirror.com`，约 3GB，Node 24.22.3）与镜像内 fake-model 联调（Main `--network none`、Bot 临时回环 PostgreSQL；均通过）
-- [ ] 真实 DeepSeek API Key 推理（Main 与 Bot）
-- [ ] 真实执行机（`agent-exec`）MCP 与真实 BullMQ 队列全链路
-- [ ] 真实模型下 4C4G 内存/并发实测、首次 GitHub Actions 运行与 MCP/Web 镜像重建观察
-- [ ] 生产显式启用 `MAIN_RUNTIME=dsh` 与回退演练（当前仍 API + mock）
+- [x] 真实 DeepSeek API Key 推理（Main 对话 usage 2860/26；Bot run succeeded/usage 8933/454）；记忆写入 + 跨会话召回（验收记忆已删除）
+- [x] 真实执行机（`agent-exec`）MCP 与真实 BullMQ 队列全链路：`dsh-researcher` 只读浏览 example.com，run `wr_2g6drcewm1sbazf90i` succeeded，Main 经 `wait_bots` 汇总
+- [x] 审批闸门：`request_approval` 工单 `ap_l9zrz65u7jkb77tivs` 创建 pending 后由用户拒绝，`execution_result` 为空、未执行
+- [x] 首次 GitHub Actions 全链路与 MCP/Web 镜像重建（执行机 MCP Node 24.22.3、核心镜像 3GB、网关更新）；验收后内存观察（主服务 <130MiB，主机 1146/3718MiB）
+- [x] 生产显式启用 `MAIN_RUNTIME=dsh`
+- [ ] 高并发/长时间稳定性压测、真实 Key 失败/超时/取消边界演练、回退演练（改回 `api`）尚未实际执行
 
 ### 尚未实施（相对完整设计）
 
@@ -696,7 +698,7 @@ interface BotRuntimeAdapter {
 5. **是否需要在 v1 就加入 Routine（定时/监控）**：
    - 建议放 Phase 4；若价格监控是首批核心场景，可提前。
 6. **模型/CLI 凭据**：
-   - DSH 运行需要 API Key（当前生产 mock 无法运行 DSH）；
+   - DSH 运行需要 API Key（设计阶段生产为 mock；2026-12-30 已配置真实 Key 并验收）；
    - Codex / Claude Code 需要各自账号/CLI 鉴权；请确认可用性。
 
 ### 12.2 主要风险
@@ -725,4 +727,4 @@ interface BotRuntimeAdapter {
 
 - 当前已实现和已部署的能力见 [AGENT-PLATFORM-SPEC.md](AGENT-PLATFORM-SPEC.md)、[DEPLOYMENT.md](DEPLOYMENT.md)。
 - 本方案确认后，Agent 层（Main/Worker 的 Runtime 与 Bot 调度）按本方案执行；身份、长期记忆所有权、审批中心、执行机边界和 v1 单人路线沿用现有设计。
-- 本方案设计正文保留；V1 实施状态见文首“实施状态（V1）”。V1 生产配置未改变（仍 API Main + mock）；启用前需显式 opt-in 与真实 Key 验收，启用/回退见 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md)。
+- 本方案设计正文保留；V1 实施状态见文首“实施状态（V1）”。V1 已于 2026-12-30 部署到生产并启用 `MAIN_RUNTIME=dsh`（真实 DeepSeek Key 验收通过）；启用/验收/回退见 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md) 与 [DEPLOYMENT.md](DEPLOYMENT.md) §10。

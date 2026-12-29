@@ -2,10 +2,10 @@
 
 > 原则：每一步都有可执行的验收，未通过不进入下一步。状态会随着实现更新。
 >
-> **当前状态（2026-12-30）**：除 v1.1 明确暂缓的企业微信完整回调外，第 0–7 步全部完成；V1 全量 **38/38 测试通过（基线 24 + 新增 14）**，`pnpm build` 通过（全部 package/app + Web Vite）。生产三机已部署并验收：<https://xpeach.top>（当前 mock provider）。GitHub 私有仓库与 Actions 自动部署也已通过端到端验收，详见 [DEPLOYMENT.md](DEPLOYMENT.md)。
+> **当前状态（2026-12-30）**：除 v1.1 明确暂缓的企业微信完整回调外，第 0–7 步全部完成；V1 全量 **38/38 测试通过（基线 24 + 新增 14）**，`pnpm build` 通过（全部 package/app + Web Vite）。生产三机已部署并验收：<https://xpeach.top>，**核心机 `MAIN_RUNTIME=dsh` + 真实 DeepSeek Key，DSH Main 已上线**。GitHub 私有仓库与 Actions 自动部署也已通过首次全链路验收，详见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 > 生产已实际运行 BullMQ、Redis、PostgreSQL、真实 Chromium，并通过 MCP 完成 `browser_open`/`browser_close`；本地自动化测试仍使用 inline 队列与 FakeBrowser。
 >
-> **V1 DSH（2026-12-30）**：DSH Main + DSH Bot 已在本地实现（平台工具 MCP 7 个工具、Bot 注册表/派发、DSH Bot 运行时仅 BullMQ、两个受限 profile）；**本地与 Linux 核心镜像内的 fake-model 端到端联调通过**：DSH Main（`pnpm dsh:e2e`：真实 DSH SDK + 真实 `/mcp/main`，7 个平台工具与记忆/Bot/审批调用）与 DSH Bot（`DSH_E2E_DATABASE_URL=<回环测试库> pnpm dsh:bot-e2e`：真实 `DshBotRuntime` + 真实 DSH SDK + 真实 worker 能力令牌 + 本地 `mcp-server` 执行 MCP + 假模型；仅见 `file_read`/`file_write`，成功/超时/取消与目录清理）。两者均为可选联调、不属于 `pnpm test`，DSH Bot 脚本只用回环测试库、不经过 BullMQ/真实执行机。测试文件由 5 个增至 6 个：**38/38 通过（基线 24 + 新增 14：`tests/bots.test.ts` 13、`tests/unit.test.ts` 1）**；`pnpm build` 通过。Linux 核心镜像已在 agent-core 用 npmmirror 构建成功（约 3GB），镜像内两类 fake-model 联调通过。**真实 DeepSeek API Key 推理、真实执行机 MCP、BullMQ 队列全链路、真实模型下 4C4G 内存实测与首次 Actions 尚未验收；生产未启用 DSH，仍为 API Main + mock**。详见 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md)。
+> **V1 DSH（2026-12-30）**：DSH Main + DSH Bot 已实现并**部署到生产**（平台工具 MCP 7 个工具、Bot 注册表/派发、DSH Bot 运行时仅 BullMQ、两个受限 profile）；本地与 Linux 核心镜像内的 fake-model 联调、38/38 测试、`pnpm build` 均通过。**首次 GitHub Actions 全链路部署成功**（执行机 MCP、核心机镜像/迁移/种子、网关均更新；核心机新镜像 3GB、MCP 镜像 Node 24.22.3）；**真实 DeepSeek Key 生产验收通过**：普通对话（usage 2860/26）、`memory_write` + 跨会话召回（验收记忆随后删除）、`dsh-researcher` 真实派发 run `wr_2g6drcewm1sbazf90i`（runtime dsh、succeeded、真实 example.com 只读浏览、usage 8933/454）、`request_approval` 工单 `ap_l9zrz65u7jkb77tivs` 创建后被拒绝未执行；验收后无残留 DSH 进程/run 目录，核心机内存约 1146/3718MiB。**高并发/长时间压测、真实 Key 失败/超时/取消边界演练与回退演练尚未完成**。详见 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md)。
 
 ## 第 0 步：修订规格与冻结决策
 
@@ -108,7 +108,7 @@
 - [ ] 数据库自动备份/监控告警、内部链路 TLS 或私有网络
 - [ ] 复核并清理执行机原有 TCP 5432 全来源放行、核心机未使用的 80/443 云规则
 
-## V1 DSH Main + Bot 编队（2026-12-30，本地实现；生产未启用、真实 Key 待验收）
+## V1 DSH Main + Bot 编队（2026-12-30，已部署并完成真实 Key 验收）
 
 > 目标与设计见 [DSH-BOT-PLATFORM-DESIGN.md](DSH-BOT-PLATFORM-DESIGN.md)，实施/启用/回退见 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md)。以下只勾选已实际完成并验证的事项；未验证项保持未勾选。
 
@@ -124,10 +124,13 @@
 - [x] 执行 MCP 最小可见：`mcp-server` `tools/list` 对 worker 能力令牌按 `allowedTools` 过滤（executor 上下文仍见全部工具）
 - [x] 并发/可靠性加固：Bot/Worker 并发准入按 Bot/用户进程内串行（`KeyedMutex`，并行派发不超 `maxConcurrent`）；orchestrator 每 30s 回收超时 `running`/积压 `pending` 孤儿 run 为 `timeout`/`WORKER_TIMEOUT` 并写审计；Bot 配置变更写 `bot.create`/`bot.update` 审计；DSH Main prompt 转义平台分隔标签；`/invoke` 重复活跃 trace 返回 409；对应并发/回收/prompt 测试已覆盖
 - [x] 本地测试：新增 14 个用例（`tests/bots.test.ts` 13 + `tests/unit.test.ts` 1）（Bot 注册表/鉴权/校验、派发、inline 拒绝等）；全量 6 个测试文件 **38/38 通过（基线 24 + 新增 14）**；`pnpm build` 通过（全部 package/app + Web Vite）
-- [ ] 真实 DeepSeek API Key 推理验收（DSH Main 真实模型、usage、失败/超时路径）
-- [ ] 真实执行机（`agent-exec`）上的 DSH Bot 工具调用（如 `browser_open`）与真实 BullMQ 队列全链路（fake-model E2E 已通过，但脚本不经过 BullMQ/真实执行机）
+- [x] 真实 DeepSeek API Key 推理验收：DSH Main 普通对话与 usage（2860/26）；记忆写入 + 跨会话召回（验收记忆已删除）
+- [x] 真实执行机（`agent-exec`）DSH Bot 只读浏览器调研（执行 MCP 读取 example.com）与真实 BullMQ 队列全链路：run `wr_2g6drcewm1sbazf90i` succeeded（usage 8933/454，审计含 `dsh.turn`）；Main 经 `wait_bots` 汇总
+- [x] 审批闸门真实验收：`request_approval` 工单 `ap_l9zrz65u7jkb77tivs` 创建 pending 后由用户拒绝，`execution_result` 为空、未执行
 - [x] Linux/Docker 核心镜像构建（agent-core，npmmirror，约 3GB，Node 24.22.3）与镜像内 fake-model 联调（DSH Main 用 `--network none`、DSH Bot 用临时回环 PostgreSQL；均通过）
-- [ ] 真实模型下 4C4G 内存/并发实测、首次 GitHub Actions 运行与 MCP/Web 镜像重建观察（当前仅 fake-model）
-- [ ] 生产显式启用 `MAIN_RUNTIME=dsh` 并完成回退演练（**当前生产仍是 API Main + mock**）
+- [x] 首次 GitHub Actions 全链路（verify → deploy-exec → deploy-core → deploy-gateway）与 MCP/Web 镜像重建成功；生产三机健康、网关更新
+- [x] 生产显式启用 `MAIN_RUNTIME=dsh`；验收后进程/run 目录清理与内存观察（主服务各 <130MiB，主机 1146/3718MiB）
+- [ ] 高并发/长时间稳定性与内存压测、同一 DSH home 多 turn 并发、真实 Key 下失败/超时/取消边界演练
+- [ ] 回退演练（`MAIN_RUNTIME` 改回 `api` 并重建 main-agent）尚未实际执行
 - [ ] Codex / Claude Code Bot Runtime 接入（V2）
 - [ ] Web Bot 管理界面、审批结果自动回灌 Main / `get_pending_approvals`、DSH Session 恢复、独立 agent-runtime 沙箱容器（后续加固）

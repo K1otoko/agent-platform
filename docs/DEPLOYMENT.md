@@ -1,7 +1,7 @@
 # 生产部署与运维手册
 
-> 最近部署并验收：2026-12-29。当前模型为 `mock`，用于验收平台功能，不调用真实大模型。
-> **V1 DSH 状态（2026-12-30）**：DSH Main 与 DSH Bot 已在本地实现，fake-model 端到端联调均已通过（真实 DSH SDK + 真实平台/本地执行 MCP，假模型），但**生产尚未启用/切换**。核心机 `.env` 未设置 `MAIN_RUNTIME`（默认 `api`），仍运行旧的 API Main + mock。Linux/Docker 核心镜像已在 agent-core 上用 npmmirror 手工构建成功并在镜像内跑通两类 fake-model 联调；真实 DeepSeek API Key 推理、真实执行机、真实模型下 4C4G 内存实测与首次 GitHub Actions 运行仍需完成。可选启用、资源与回退见 §10 与 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md)。
+> 最近部署并验收：2026-12-29（v1.1 基线）；2026-12-30 升级 V1 DSH 并完成真实 Key 验收。当前核心机 `MAIN_RUNTIME=dsh` + 真实 DeepSeek Key，DSH Main 已在线；`MAIN_PROVIDER=mock` 仅是旧 API 回退配置。
+> **V1 DSH 状态（2026-12-30）**：`main` `9ec3e28` 经首次 GitHub Actions 全链路部署（执行机 MCP、核心机镜像/迁移/种子、网关均更新）；核心机 `.env` 已显式 `MAIN_RUNTIME=dsh` 并配置真实 `DEEPSEEK_API_KEY`，真实 Key 验收通过（普通对话、记忆跨会话、`dsh-researcher` 真实浏览器调研、审批工单创建与拒绝；验收记忆已清理、无残留进程/run 目录）。启用、资源、验收记录与回退见 §10 与 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md)。
 > 修改代码/配置前先读根目录 [AGENTS.md](../AGENTS.md) 中的硬约束。
 
 ## 1. 访问入口与账号
@@ -12,8 +12,7 @@
   `agent-core` 的 `/opt/agent-platform/.env`（权限 600）。
 - TLS：Let's Encrypt，证书名 `xpeach.top`，同时覆盖 `www.xpeach.top`，到期日
   2027-03-29；`certbot.timer` 自动续期。
-- 模型：`MAIN_PROVIDER=mock`、`WORKER_MODEL=mock:worker`，`MAIN_RUNTIME` 未设置（默认 `api`），未启用 DSH。真实模型与密钥的配置见
-  [README](../README.md)，修改 `agent-core` 的 `.env` 后重建或重启对应服务即可；DSH 启用是独立的 opt-in，见 §10。
+- 模型：核心机当前 `MAIN_RUNTIME=dsh` + 真实 `DEEPSEEK_API_KEY`（2026-12-30 起）；`MAIN_PROVIDER=mock`、`WORKER_MODEL=mock:worker` 仅为旧 API/回退路径保留。修改 `agent-core` 的 `.env` 后重建或重启对应服务即可；DSH 启用/回退见 §10。
 
 ## 2. GitHub 仓库与自动部署
 
@@ -258,7 +257,7 @@ pkill -f '^python3 -m http.server 18080'
 
 ## 8. 2026-12-29 验收记录
 
-> 以下为 v1.1 基线的验收记录（当时 24 项测试）；V1 后全量 38 项测试（基线 24 + 新增 14）通过、`pnpm build` 通过，V1 DSH 的验证状态（fake-model 端到端通过、真实 Key 待验收、生产未启用）见 §10 与 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md)。
+> 以下为 v1.1 基线的验收记录（当时 24 项测试）；V1 后全量 38 项测试（基线 24 + 新增 14）通过、`pnpm build` 通过；V1 DSH 已于 2026-12-30 启用并完成真实 Key 验收，记录见 §10 与 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md)。
 
 - 本地 TypeScript 全量编译、Web 类型检查与 Vite 生产构建通过；真实 PostgreSQL 16 上
   **24 个测试全部通过**（此前记录为 22 个，后续新增健康探针与队列名回归测试）。
@@ -279,7 +278,7 @@ pkill -f '^python3 -m http.server 18080'
 
 ## 9. 已知限制/后续建议
 
-- 当前只使用 mock provider；无真实模型 API Key 的端到端验收。V1 DSH 尚未在生产启用；本地与 Linux 核心镜像内的 fake-model 端到端（DSH Main / DSH Bot）已通过，真实 Key 推理、真实执行机 MCP、真实模型下 4C4G 内存实测与首次 Actions 运行仍待验收（见 §10）。
+- 2026-12-30 起生产已启用 DSH Main + 真实 DeepSeek Key；旧 API provider/汇总模型仍使用 mock，未做真实 API provider 验收。高并发/长时间压测与回退演练仍未执行（见 §10）。
 - 内部服务间是 HTTP + IP 白名单，未做链路 TLS/mTLS；见第 4 节。
 - 没有自动备份/监控告警；请先添加数据库定时备份和证书/磁盘监控。
 - 浏览器登录脚本和持久化 profile 的有头模式未在生产执行机做扫码登录验收；当前
@@ -290,12 +289,12 @@ pkill -f '^python3 -m http.server 18080'
   放行规则也建议一并复核。
 - 单管理员账号；多租户、附件、向量记忆、企业微信完整回调等仍是 v1.1 暂缓项。
 
-## 10. V1 DSH Main + DSH Bot 可选启用（2026-12-30，当前生产未启用）
+## 10. V1 DSH Main + DSH Bot 启用、验收与回退（2026-12-30 已启用）
 
-> 现状：生产仍为 `MAIN_RUNTIME=api`（未设置即默认）+ `MAIN_PROVIDER=mock`，**未切换 DSH**；真实 DeepSeek API Key 推理验收待完成。本节是可选启用/回退摘要，完整说明（安全边界、配置、限制）见 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md)。
+> 现状：核心机 **`MAIN_RUNTIME=dsh` + 真实 DeepSeek Key**，DSH Main 在线；`MAIN_PROVIDER=mock` 仅保留旧 API 回退路径。2026-12-30 完成首次 Actions 全链路部署与真实 Key 验收。本节为启用、验收与回退摘要，完整说明见 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md)。
 
 - **部署形态**：V1 **没有**新增独立 `agent-runtime` 容器。DSH Main 作为 `main-agent` 容器内的子进程运行（main-agent 不持有数据库凭据，但持有 `MCP_CAPABILITY_SECRET`）；DSH Bot 作为 `worker` 容器内的子进程运行（worker 持有 DB/Redis，DSH 子进程环境走 allowlist，仅拿到短期执行 MCP worker 令牌）。更强的独立沙箱容器留待后续加固。
-- **镜像与 Node**：核心镜像已改为 `node:24.22.3-bookworm-slim` 并包含 `@deepseek-ai/dsh*` 依赖，首次启用必须**重建核心镜像**（`up -d --build` 或 push `main` 走流水线），不能只重启。MCP 与 Web 构建镜像也已统一 Node 24.22.3；CI verify 固定 Node 24.22.3。核心镜像已在 agent-core 上用 npmmirror 实测构建成功（约 3GB，含 DSH 原生依赖）；MCP/Web 镜像仅同步 Node 版本，未单独重建验证。
+- **镜像与 Node**：核心镜像已改为 `node:24.22.3-bookworm-slim` 并包含 `@deepseek-ai/dsh*` 依赖；后续启用/升级必须**重建核心镜像**（`up -d --build` 或 push `main` 走流水线），不能只重启。MCP 与 Web 构建镜像也已统一 Node 24.22.3；CI verify 固定 Node 24.22.3。核心镜像已在 agent-core 上用 npmmirror 实测构建成功（约 3GB，含 DSH 原生依赖）；2026-12-30 首次 Actions 已成功重建并部署 MCP（Node 24.22.3，镜像约 4.58GB 磁盘）、核心（约 3GB）与 Web/网关。
 - **前置条件**：
   - 核心机 `/opt/agent-platform/.env`（600）中有真实 `DEEPSEEK_API_KEY`（由运维直接写入服务器，不提交仓库、不发聊天；headless DSH SDK 不使用桌面登录态）；
   - `MCP_CAPABILITY_SECRET` 已存在（orchestrator 已要求；V1 起 main-agent 也必需）；
@@ -304,7 +303,7 @@ pkill -f '^python3 -m http.server 18080'
 - **环境变量**：`docker-compose.core.yml` 已为 main-agent 增加 `MAIN_RUNTIME`（默认 `api`）、`PLATFORM_MCP_URL`、`DSH_MAIN_HOME/WORKSPACE/PATCH/PROVIDER/MODEL/MAX_TOKENS/INITIALIZE_TIMEOUT_MS/TIME_ZONE`；worker 增加 `DSH_BOT_PATCH/RUNS_DIR/PROVIDER/MODEL/MAX_TOKENS/INITIALIZE_TIMEOUT_MS/TIME_ZONE`。核心机 `.env` 通常只需设 `MAIN_RUNTIME=dsh` 与 `DEEPSEEK_API_KEY`，其余用 compose 默认值；逐项说明见 BOT-PLATFORM-V1.md §3.1。**不要把 `DSH_MAIN_PATCH`/`DSH_BOT_PATCH` 设为本地相对路径**（compose 容器 cwd 为 `/app`，默认值已正确）。
 - **数据卷**：新增 `agent-platform-core_dsh-main-data`（main-agent `/data/dsh-main`：DSH Main home/work 与 session 日志）与 `agent-platform-core_dsh-worker-data`（worker `/data/dsh-worker`：Bot run 隔离目录）；旧卷不变。PostgreSQL 仍是长期记忆/消息/审批/审计的唯一事实来源；DSH 卷不是唯一数据，清理前先确认无活跃 turn/run。
 - **内存与并发**：`main-agent` 与 `worker` 的 `mem_limit` 从 `384m` 提到 `1g`；核心机各服务限额总和约 3.9g（postgres 768m、redis 256m、memory-service 384m、main-agent 1g、orchestrator 512m、worker 1g）。4C4G 上先保持 `WORKER_PROCESS_CONCURRENCY=1`、`dsh-researcher` 的 `maxConcurrent=1`；用 `docker stats --no-stream`、`free -m`、容器重启/OOM 记录观察。内存紧张时优先回退 `MAIN_RUNTIME=api` 或降低并发。
-- **启用步骤**：在核心机编辑 `/opt/agent-platform/.env`，增加/修改 `MAIN_RUNTIME=dsh` 与 `DEEPSEEK_API_KEY=<真实 Key>`（不要 `echo` 到日志/聊天），然后：
+- **启用步骤（2026-12-30 已执行；复验/重新启用参考）**：在核心机编辑 `/opt/agent-platform/.env`，增加/修改 `MAIN_RUNTIME=dsh` 与 `DEEPSEEK_API_KEY=<真实 Key>`（不要 `echo` 到日志/聊天），然后：
 
   ```bash
   cd /opt/agent-platform
@@ -312,7 +311,7 @@ pkill -f '^python3 -m http.server 18080'
   ```
 
   或提交并 push 到 `main` 走 Actions（verify → deploy-exec → deploy-core → deploy-gateway）。迁移 `20261230000000_bot_registry` 由 `migrate` 服务应用，同时写入种子 Bot `dsh-researcher`（DSH）与 `api-fast`（API/mock）。
-- **验证**：`docker compose ... ps` 中 postgres/redis/memory-service/main-agent/orchestrator healthy、worker Up；`scripts/verify-orchestrator.mjs` 探针 db/memory/mcp/redis 全 ok 且 `queueDriver=bullmq`；main-agent `/health` 返回 `"runtime":"dsh"`；`GET /api/bots` 可见种子 Bot；用真实 Key 走“登录 → 普通对话 → 记忆写入/跨会话召回 → 派发 `dsh-researcher`（如旅游攻略）→ 检查 `worker_run.bot_id/runtime/output` 与审计 → 高危请求只产生工单”。已完成的验证：`pnpm build` 通过；全量 38/38 测试通过（基线 24 + 新增 14）；fake-model 端到端 `pnpm build && pnpm dsh:e2e`（DSH Main）与 `pnpm build` 后 `DSH_E2E_DATABASE_URL=<回环测试库> pnpm dsh:bot-e2e`（DSH Bot；仅回环测试库 + 本地 mcp-server + 假模型，覆盖最小工具可见、成功/超时/取消与目录清理）均通过；在 agent-core 用 npmmirror 构建的核心镜像内再次跑通这两个 fake-model E2E（Main 用 `--network none`，Bot 用临时回环 PostgreSQL + `--network host`）。这些联调不覆盖真实推理、BullMQ 队列或真实执行机。**当前环境无真实 Key：真实推理、真实执行机 MCP、真实模型下 4C4G 内存实测与首次 GitHub Actions 运行尚未验收**。
+- **验证**：`docker compose ... ps` 中 postgres/redis/memory-service/main-agent/orchestrator healthy、worker Up；`scripts/verify-orchestrator.mjs` 探针 db/memory/mcp/redis 全 ok 且 `queueDriver=bullmq`；main-agent `/health` 返回 `"runtime":"dsh"`；`GET /api/bots` 可见种子 Bot。**2026-12-30 已完成**：`pnpm build`；全量 38/38 测试；fake-model 端到端（Main / Bot）；在 agent-core 用 npmmirror 构建的核心镜像内再次跑通两个 fake-model E2E（Main `--network none`，Bot 临时回环 PostgreSQL）；首次 GitHub Actions 全链路（执行机 MCP、核心镜像/迁移/种子、网关均更新，三机 healthy）；核心机切 `MAIN_RUNTIME=dsh` 后真实 Key 验收：普通对话（usage 2860/26）、`memory_write` + 跨会话召回（验收记忆随后删除，剩余 0）、`dsh-researcher` 真实派发（run `wr_2g6drcewm1sbazf90i`，runtime `dsh`、succeeded、真实 example.com 只读浏览、usage 8933/454，审计含 `dsh.turn`）、`request_approval` 工单 `ap_l9zrz65u7jkb77tivs` 创建后由用户拒绝（`execution_result` 为空、未执行）。验收后无残留 DSH 子进程、worker run 目录 0、main-agent 错误日志 0；核心机内存约 1146/3718MiB，main-agent/worker/orchestrator 各约 118/103/125MiB。**未完成**：高并发/长时间压测、真实 Key 失败/超时/取消边界演练、回退演练。
 - **回退**：核心机 `.env` 把 `MAIN_RUNTIME` 改回 `api`（或删除该行），然后：
 
   ```bash
