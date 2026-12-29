@@ -39,6 +39,7 @@ import { ConversationService } from './conversations.js';
 import { TurnRunner } from './turn-runner.js';
 import { ApprovalService, type ApprovalExecutor } from './approval-service.js';
 import { BotService } from './bot-service.js';
+import { AdminService, toAuditEntry } from './admin-service.js';
 import {
   WorkerService,
   createWorkerQueue,
@@ -64,6 +65,7 @@ export interface OrchestratorInstance {
   approvals: ApprovalService;
   workers: WorkerService;
   bots: BotService;
+  admin: AdminService;
   close: () => Promise<void>;
 }
 
@@ -80,6 +82,18 @@ const internalTurnSchema = z
 const approvalListQuerySchema = z.object({ status: z.string().min(1).optional() });
 const auditLimitSchema = z.object({
   limit: z.coerce.number().int().min(1).max(500).default(200),
+});
+// Audit filters are exact matches; an empty/blank value means "no filter", which
+// keeps the console's URL builder from tripping validation on untouched inputs.
+const optionalAuditFilter = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+  z.string().min(1).optional(),
+);
+const auditListQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(500).default(200),
+  traceId: optionalAuditFilter,
+  actor: optionalAuditFilter,
+  action: optionalAuditFilter,
 });
 const projectStatusQuerySchema = z.object({
   status: z.string().min(1).optional(),
@@ -111,6 +125,7 @@ export function createOrchestrator(deps: OrchestratorAppDeps): OrchestratorInsta
   const workerQueue = deps.workerQueue ?? createWorkerQueue(workerRuntime, config, logger);
   const workers = new WorkerService(db, config, workerQueue);
   const bots = new BotService(db, config, workers);
+  const admin = new AdminService(db, config);
   const approvals = new ApprovalService({
     db,
     config,
@@ -259,6 +274,15 @@ export function createOrchestrator(deps: OrchestratorAppDeps): OrchestratorInsta
     res.json({ data: { userId: res.locals.userId as string } });
   });
 
+  api.get('/admin/overview', async (_req, res) => {
+    const userId = res.locals.userId as string;
+    res.json({ data: await admin.overview(userId) });
+  });
+
+  api.get('/admin/bots', async (_req, res) => {
+    res.json({ data: await bots.listAll() });
+  });
+
   api.get('/conversations', async (_req, res) => {
     const userId = res.locals.userId as string;
     res.json({ data: await conversations.list(userId) });
@@ -328,6 +352,18 @@ export function createOrchestrator(deps: OrchestratorAppDeps): OrchestratorInsta
     res.json({ data: await approvals.decide(id, input.decision, `user:${userId}`) });
   });
 
+  api.get('/audit', async (req, res) => {
+    const query = auditListQuerySchema.parse(req.query);
+    res.json({
+      data: await admin.listAudit({
+        limit: query.limit,
+        ...(query.traceId !== undefined ? { traceId: query.traceId } : {}),
+        ...(query.actor !== undefined ? { actor: query.actor } : {}),
+        ...(query.action !== undefined ? { action: query.action } : {}),
+      }),
+    });
+  });
+
   api.get('/audit/:traceId', async (req, res) => {
     const userId = res.locals.userId as string;
     const traceId = routeParam(req, 'traceId');
@@ -341,17 +377,7 @@ export function createOrchestrator(deps: OrchestratorAppDeps): OrchestratorInsta
       take: query.limit,
     });
     res.json({
-      data: logs.map((log) => ({
-        id: log.id.toString(),
-        actor: log.actor,
-        action: log.action,
-        target: log.target,
-        payload: log.payload,
-        result: log.result,
-        durationMs: log.durationMs,
-        traceId: log.traceId,
-        createdAt: log.createdAt.toISOString(),
-      })),
+      data: logs.map(toAuditEntry),
     });
   });
 
@@ -523,6 +549,7 @@ export function createOrchestrator(deps: OrchestratorAppDeps): OrchestratorInsta
     approvals,
     workers,
     bots,
+    admin,
     close: async () => {
       clearInterval(sweeper);
       clearInterval(workerReaper);

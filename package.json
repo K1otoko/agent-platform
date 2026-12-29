@@ -18,6 +18,7 @@
     "dev": "turbo run dev --parallel",
     "hash-password": "node scripts/hash-password.mjs",
     "smoke": "node --env-file-if-exists=.env scripts/smoke.mjs",
+    "e2e:web": "node scripts/web-e2e/run.mjs",
     "dsh:e2e": "node scripts/dsh-e2e/run.mjs",
     "dsh:bot-e2e": "node scripts/dsh-e2e/bot-run.mjs"
   },

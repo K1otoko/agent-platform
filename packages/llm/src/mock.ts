@@ -194,7 +194,7 @@ export class HeuristicMockProvider implements LlmProvider {
         ]);
         return;
       }
-      yield* emitText(req, '已创建审批工单，请到审批页确认；未批准前不会执行。');
+      yield* emitText(req, '已创建审批工单，请在本对话的审批卡上确认或拒绝；未批准前不会执行。');
       return;
     }
 

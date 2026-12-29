@@ -50,6 +50,9 @@ async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
     const error = typeof parsed === 'object' && parsed !== null && 'error' in parsed
       ? (parsed as { error?: { code?: string; message?: string } }).error
       : undefined;
+    if (response.status === 401 && !path.startsWith('/api/auth/login')) {
+      window.dispatchEvent(new Event('agent-platform:unauthorized'));
+    }
     throw new ApiClientError(error?.code ?? 'INTERNAL_ERROR', error?.message ?? `HTTP ${response.status}`, response.status);
   }
   return (parsed as { data: T }).data;
@@ -96,6 +99,7 @@ export interface Approval {
   expiresAt: string | null;
   consumedAt: string | null;
   createdAt: string;
+  updatedAt: string;
 }
 
 export interface Fact {
@@ -133,6 +137,74 @@ export interface AuditEntry {
   createdAt: string;
 }
 
+export interface BotDefinition {
+  id: string;
+  name: string;
+  role: string;
+  description: string;
+  capabilities: string[];
+  runtime: string;
+  provider: string | null;
+  model: string | null;
+  allowedTools: string[];
+  environmentProfile: string | null;
+  memoryPolicy: string;
+  approvalPolicy: string;
+  limits: { timeoutMs?: number; maxConcurrent?: number };
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BotInput {
+  id: string;
+  name: string;
+  role: string;
+  description: string;
+  capabilities?: string[];
+  runtime: string;
+  runtimeConfig?: Record<string, unknown>;
+  allowedTools?: string[];
+  environmentProfile?: string;
+  limits?: { timeoutMs?: number; maxConcurrent?: number };
+  enabled?: boolean;
+}
+
+export interface AdminOverview {
+  generatedAt: string;
+  counts: {
+    approvalsPending: number;
+    approvalsQueued: number;
+    conversations: number;
+    conversationsToday: number;
+    messagesToday: number;
+    facts: number;
+    projects: number;
+    projectsActive: number;
+    bots: number;
+    botsEnabled: number;
+    runsToday: number;
+    runsRunning: number;
+    runsSucceededToday: number;
+    runsFailedToday: number;
+  };
+  runtime: {
+    mainRuntime: 'api' | 'dsh' | 'unknown';
+    queueDriver: 'inline' | 'bullmq';
+    workerMaxConcurrent: number;
+    workerMaxDepth: number;
+    approvalTtlMin: number;
+    approvalMaxPending: number;
+  };
+  health: {
+    db: 'ok' | 'error';
+    mainAgent: 'ok' | 'error';
+    memoryService: 'ok' | 'error';
+    redis: 'ok' | 'error' | 'not_configured';
+    mcp: 'ok' | 'error' | 'not_configured';
+  };
+}
+
 export type StreamEvent =
   | { type: 'delta'; text: string }
   | { type: 'status'; stage: string }
@@ -164,15 +236,24 @@ export async function listApprovals(): Promise<Approval[]> {
   return api('/api/approvals');
 }
 
+export async function getApproval(id: string): Promise<Approval> {
+  return api(`/api/approvals/${encodeURIComponent(id)}`);
+}
+
 export async function decideApproval(id: string, decision: 'approve' | 'reject'): Promise<Approval> {
   return api(`/api/approvals/${encodeURIComponent(id)}/decide`, { method: 'POST', body: JSON.stringify({ decision }) });
 }
 
-export async function listFacts(): Promise<Fact[]> {
-  return api('/api/memory/facts');
+export async function listFacts(params: { q?: string; topic?: string; limit?: number } = {}): Promise<Fact[]> {
+  const query = new URLSearchParams();
+  if (params.q !== undefined && params.q.trim() !== '') query.set('q', params.q.trim());
+  if (params.topic !== undefined && params.topic !== '') query.set('topic', params.topic);
+  if (params.limit !== undefined) query.set('limit', String(params.limit));
+  const suffix = query.toString();
+  return api(`/api/memory/facts${suffix === '' ? '' : `?${suffix}`}`);
 }
 
-export async function createFact(input: { topic: string; content: string; priority: number; source?: string }): Promise<Fact> {
+export async function createFact(input: { topic: string; content: string; priority: number; source?: string; validUntil?: string | null }): Promise<Fact> {
   return api('/api/memory/facts', { method: 'POST', body: JSON.stringify({ source: 'manual', ...input }) });
 }
 
@@ -194,6 +275,32 @@ export async function createProject(input: { title: string; goal: string; status
 
 export async function updateProject(id: string, patch: Record<string, unknown>): Promise<Project> {
   return api(`/api/memory/projects/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) });
+}
+
+export async function listAdminBots(): Promise<BotDefinition[]> {
+  return api('/api/admin/bots');
+}
+
+export async function createBot(input: BotInput): Promise<BotDefinition> {
+  return api('/api/bots', { method: 'POST', body: JSON.stringify(input) });
+}
+
+export async function updateBot(id: string, patch: Record<string, unknown>): Promise<BotDefinition> {
+  return api(`/api/bots/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(patch) });
+}
+
+export async function getAdminOverview(): Promise<AdminOverview> {
+  return api('/api/admin/overview');
+}
+
+export async function listAudit(params: { limit?: number; traceId?: string; actor?: string; action?: string } = {}): Promise<AuditEntry[]> {
+  const query = new URLSearchParams();
+  if (params.limit !== undefined) query.set('limit', String(params.limit));
+  if (params.traceId !== undefined && params.traceId.trim() !== '') query.set('traceId', params.traceId.trim());
+  if (params.actor !== undefined && params.actor.trim() !== '') query.set('actor', params.actor.trim());
+  if (params.action !== undefined && params.action.trim() !== '') query.set('action', params.action.trim());
+  const suffix = query.toString();
+  return api(`/api/audit${suffix === '' ? '' : `?${suffix}`}`);
 }
 
 export async function fetchAudit(traceId: string): Promise<AuditEntry[]> {

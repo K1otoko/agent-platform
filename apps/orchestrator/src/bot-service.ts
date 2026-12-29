@@ -121,6 +121,18 @@ export class BotService {
     return rows.map(toBotDto);
   }
 
+  /**
+   * Full registry for the Admin Console, including disabled definitions.
+   * `listEnabled()` (and therefore `/api/bots` and `/internal/bots`) stays
+   * enabled-only for Main and the chat UI.
+   */
+  async listAll(): Promise<BotDto[]> {
+    const rows = await this.db.botDefinition.findMany({
+      orderBy: [{ enabled: 'desc' }, { name: 'asc' }, { id: 'asc' }],
+    });
+    return rows.map(toBotDto);
+  }
+
   async get(id: string): Promise<BotDto> {
     const row = await this.db.botDefinition.findUnique({ where: { id } });
     if (row === null) throw new ApiError('NOT_FOUND', `Bot ${id} not found`);

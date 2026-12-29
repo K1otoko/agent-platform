@@ -2,7 +2,7 @@
 
 > 原则：每一步都有可执行的验收，未通过不进入下一步。状态会随着实现更新。
 >
-> **当前状态（2026-12-30）**：除 v1.1 明确暂缓的企业微信完整回调外，第 0–7 步全部完成；V1 全量 **38/38 测试通过（基线 24 + 新增 14）**，`pnpm build` 通过（全部 package/app + Web Vite）。生产三机已部署并验收：<https://xpeach.top>，**核心机 `MAIN_RUNTIME=dsh` + 真实 DeepSeek Key，DSH Main 已上线**。GitHub 私有仓库与 Actions 自动部署也已通过首次全链路验收，详见 [DEPLOYMENT.md](DEPLOYMENT.md)。
+> **当前状态（2026-12-30）**：除 v1.1 明确暂缓的企业微信完整回调外，第 0–7 步全部完成；**Web Console 双入口改造已落地**（`/` 对话端、`/admin` Owner Console，移除对话↔管理端跳转），全量 **7 个测试文件 45/45 通过**（基线 24 + V1 14 + Web Console 7），`pnpm build` 通过（全部 package/app + Web Vite）；浏览器 E2E 本地 full 28/28、smoke 14/14 通过。生产三机已部署并验收：<https://xpeach.top>，**核心机 `MAIN_RUNTIME=dsh` + 真实 DeepSeek Key，DSH Main 已上线**。GitHub 私有仓库与 Actions 自动部署也已通过首次全链路验收，详见 [DEPLOYMENT.md](DEPLOYMENT.md) 与 [WEB-CONSOLE-UI.md](WEB-CONSOLE-UI.md)。
 > 生产已实际运行 BullMQ、Redis、PostgreSQL、真实 Chromium，并通过 MCP 完成 `browser_open`/`browser_close`；本地自动化测试仍使用 inline 队列与 FakeBrowser。
 >
 > **V1 DSH（2026-12-30）**：DSH Main + DSH Bot 已实现并**部署到生产**（平台工具 MCP 7 个工具、Bot 注册表/派发、DSH Bot 运行时仅 BullMQ、两个受限 profile）；本地与 Linux 核心镜像内的 fake-model 联调、38/38 测试、`pnpm build` 均通过。**首次 GitHub Actions 全链路部署成功**（执行机 MCP、核心机镜像/迁移/种子、网关均更新；核心机新镜像 3GB、MCP 镜像 Node 24.22.3）；**真实 DeepSeek Key 生产验收通过**：普通对话（usage 2860/26）、`memory_write` + 跨会话召回（验收记忆随后删除）、`dsh-researcher` 真实派发 run `wr_2g6drcewm1sbazf90i`（runtime dsh、succeeded、真实 example.com 只读浏览、usage 8933/454）、`request_approval` 工单 `ap_l9zrz65u7jkb77tivs` 创建后被拒绝未执行；验收后无残留 DSH 进程/run 目录，核心机内存约 1146/3718MiB。**高并发/长时间压测、真实 Key 失败/超时/取消边界演练与回退演练尚未完成**。详见 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md)。
@@ -104,7 +104,7 @@
 - [x] 验收测试会话/偏好/Worker 记录/审计已清理，交付数据库为空
 - [x] GitHub 私有仓库 <https://github.com/K1otoko/agent-platform>：初始化、GitHub Actions CI/CD、Secret `DEPLOY_SSH_PRIVATE_KEY`
 - [x] GitHub Actions 运行 #2 全绿：verify → deploy-exec → deploy-core → deploy-gateway；公网 HTTPS 200
-- [ ] 真实模型 API Key 配置与端到端验收（当前仅 mock）
+- [x] 真实模型 API Key 配置与端到端验收（2026-12-30 V1 已完成，见下方 V1 节）
 - [ ] 数据库自动备份/监控告警、内部链路 TLS 或私有网络
 - [ ] 复核并清理执行机原有 TCP 5432 全来源放行、核心机未使用的 80/443 云规则
 
@@ -133,4 +133,22 @@
 - [ ] 高并发/长时间稳定性与内存压测、同一 DSH home 多 turn 并发、真实 Key 下失败/超时/取消边界演练
 - [ ] 回退演练（`MAIN_RUNTIME` 改回 `api` 并重建 main-agent）尚未实际执行
 - [ ] Codex / Claude Code Bot Runtime 接入（V2）
-- [ ] Web Bot 管理界面、审批结果自动回灌 Main / `get_pending_approvals`、DSH Session 恢复、独立 agent-runtime 沙箱容器（后续加固）
+- [ ] 审批结果自动回灌 Main / `get_pending_approvals`、DSH Session 恢复、独立 agent-runtime 沙箱容器（后续加固）
+- [x] Web Bot 管理界面：已随 Web Console 双入口改造落地（`/admin` Owner Console，见下节与 [WEB-CONSOLE-UI.md](WEB-CONSOLE-UI.md)）
+
+## Web Console 双入口改造（2026-12-30）
+
+> 目标与用户要求：对话端和管理端不需要互相跳转；按既定 UI 设计完成改造，进行端到端测试后合并 `main` 发布。详细页面、接口、质量修复与已知边界见 [WEB-CONSOLE-UI.md](WEB-CONSOLE-UI.md)。
+
+- [x] 双入口：`/` 对话端、`/admin` Owner Console；共用登录会话/主题；网关 `/admin` SPA fallback 无需改动
+- [x] 移除全部对话↔管理端链接/按钮/跳转与跨端草稿；管理端来源会话只显示文本；对话侧栏移除管理入口；审批卡在对话内直接处理
+- [x] 对话端接入真实数据：会话列表/SSE 流式回复/内嵌审批卡与二次确认/拒绝/本轮上下文 Sheet（真实 Trace、Token 用量、审批、审计事件）/命令面板/移动抽屉/深浅色
+- [x] Owner Console 真实数据：概览（统计/健康/最近活动/Bot 编队）、审批（列表/详情/确认/拒绝）、记忆（搜索/筛选/详情/新建/编辑/删除/项目状态）、审计（筛选/搜索/详情/同 Trace/复制/导出）、Bot 编队（启停/编辑/校验/创建）、只读策略与运行时
+- [x] 后端补充：`GET /api/admin/overview`、`GET /api/admin/bots`、`GET /api/audit?limit&traceId&actor&action`；`AdminService`、`BotService.listAll()`；现有 `/api/bots` 与 `/internal/bots` 仅 enabled 语义不变
+- [x] 测试：新增 `tests/admin-api.test.ts` 7 个用例（权限/概览真实统计与健康降级/停用 Bot 管理列表/审计筛选校验）；全量 **45/45** 通过
+- [x] 静态审查修复：IME 组合键误触、失败审计误显示成功、快捷键抢占输入框、切页滚动、审批弹窗状态、加载错误态、长文本溢出、侧栏换行、死跨端样式/文案、危险确认默认聚焦取消、深色对比度、平板表格与移动端提示/抽屉可聚焦
+- [x] 构建：`pnpm build` 通过（全部 package/app + Web Vite；CSS 105.43 KB、JS 383.13 KB）
+- [x] 浏览器 E2E：新增 `scripts/web-e2e/` 与 `pnpm e2e:web`；本地隔离栈 `full` **28/28**、`smoke` **14/14** 通过（20 张桌面截图 + 10 张移动端截图 + 审计导出）
+- [ ] 生产发布与只读 smoke 验收（合并 `main` 后由 CI 部署并执行；结果见发布记录）
+- [ ] 将浏览器 E2E 纳入 CI（当前为可选本地/发布验证，需浏览器与一次性数据库）
+- [ ] 清理未使用的 Arco 依赖（保留在 `package.json`，未进入构建产物）

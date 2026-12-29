@@ -8,9 +8,9 @@
 
 ## 实施状态（V1，2026-12-30）
 
-> 操作/配置/安全边界/限制见 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md)；决策见 [DECISIONS.md](DECISIONS.md) 第 21–32 条；规格扩展见 [AGENT-PLATFORM-SPEC.md](AGENT-PLATFORM-SPEC.md) §13。**设计正文保留不变**，以下只记录 V1 实际落地与偏差。
+> 操作/配置/安全边界/限制见 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md)；决策见 [DECISIONS.md](DECISIONS.md) 第 21–33 条；规格扩展见 [AGENT-PLATFORM-SPEC.md](AGENT-PLATFORM-SPEC.md) §13–§14；双入口 Web Console 见 [WEB-CONSOLE-UI.md](WEB-CONSOLE-UI.md)。**设计正文保留不变**，以下只记录 V1 实际落地与偏差。
 
-**总体**：V1 实现 Phase 1 的核心——DSH Main + Bot 注册表/派发 + DSH Bot（仅 `dsh` 与保留的 `api` runtime）；Codex/Claude Code 未接入。**生产已部署并启用 DSH**（核心机 `MAIN_RUNTIME=dsh`，真实 DeepSeek Key；`MAIN_PROVIDER=mock` 仅旧 API 回退占位）。本地验证：`pnpm build` 通过；全量 **38/38 测试通过（基线 24 + 新增 14）**；DSH Main / DSH Bot fake-model 联调与 Linux 核心镜像验证均通过。**2026-12-30 首次 GitHub Actions 全链路部署成功，真实 Key 生产验收通过**：普通对话（usage 2860/26）、记忆写入 + 跨会话召回、`dsh-researcher` 真实派发 run `wr_2g6drcewm1sbazf90i`（succeeded，真实只读浏览 example.com，usage 8933/454，审计含 `dsh.turn`）、`request_approval` 工单 `ap_l9zrz65u7jkb77tivs` 创建后拒绝未执行；验收记忆已删除、无残留 DSH 进程/run 目录；核心机内存约 1146/3718MiB。**高并发/长时间压测、真实 Key 失败/超时/取消边界与回退演练尚未完成。**
+**总体**：V1 实现 Phase 1 的核心——DSH Main + Bot 注册表/派发 + DSH Bot（仅 `dsh` 与保留的 `api` runtime）；Codex/Claude Code 未接入。**生产已部署并启用 DSH**（核心机 `MAIN_RUNTIME=dsh`，真实 DeepSeek Key；`MAIN_PROVIDER=mock` 仅旧 API 回退占位）。本地验证：`pnpm build` 通过；V1 当时全量 **38/38 测试通过**，Web Console 改造后 **45/45**；DSH Main / DSH Bot fake-model 联调与 Linux 核心镜像验证均通过。**2026-12-30 首次 GitHub Actions 全链路部署成功，真实 Key 生产验收通过**：普通对话（usage 2860/26）、记忆写入 + 跨会话召回、`dsh-researcher` 真实派发 run `wr_2g6drcewm1sbazf90i`（succeeded，真实只读浏览 example.com，usage 8933/454，审计含 `dsh.turn`）、`request_approval` 工单 `ap_l9zrz65u7jkb77tivs` 创建后拒绝未执行；验收记忆已删除、无残留 DSH 进程/run 目录；核心机内存约 1146/3718MiB。**2026-12-30 后续 Web Console 双入口改造已补齐 Web Bot 管理 UI 与真实管理端**（`/admin`：Bot 启停/编辑/创建、概览/审批/记忆/审计/只读运行时），浏览器 E2E 本地 full 28/28、smoke 14/14。**高并发/长时间压测、真实 Key 失败/超时/取消边界与回退演练尚未完成。**
 
 ### 设计 → 实现对照
 
@@ -18,14 +18,14 @@
 |---|---|
 | Main Runtime（DSH SDK） | `apps/main-agent/src/dsh-main.ts`；`@deepseek-ai/dsh-sdk-client` 0.4.0-rc.2、stock `sdk` profile + `apps/main-agent/dsh/main-restricted.yml`。**每轮启动全新 DSH 进程/会话，不恢复 DSH Session**（偏差：§4.1/§7.3 的会话映射/恢复未实现）；上下文由平台 prompt 携带 facts/projects/摘要/近期消息；助手文本 step-committed，非逐 token 流；取消/超时 `harness.close()` |
 | 平台工具 MCP | `POST /mcp/main` 由 main-agent 宿主提供（非独立 MCP 服务）：`memory_search`、`memory_write`、`list_bots`、`dispatch_bot`、`wait_bots`、`cancel_bot`、`request_approval`（设计中的 `get_pending_approvals` 未实现）；`main-tools` 令牌绑定活跃 trace（TTL 3600s；无活跃 turn 409） |
-| Bot 注册表 / 派发 | `bot_definition` + 迁移种子 `dsh-researcher`、`api-fast`；公开 `/api/bots*`（JWT；DTO 不含 `systemPrompt`/完整 `runtimeConfig`）；内部 `/internal/bots`、`/internal/bots/dispatch`；**无 Web Bot 管理 UI** |
+| Bot 注册表 / 派发 | `bot_definition` + 迁移种子 `dsh-researcher`、`api-fast`；公开 `/api/bots*`（JWT；DTO 不含 `systemPrompt`/完整 `runtimeConfig`）；内部 `/internal/bots`、`/internal/bots/dispatch`；Web Bot 管理 UI 已由 2026-12-30 双入口 Owner Console（`/admin`）补齐，`GET /api/admin/bots` 可列出含停用 Bot，`/api/bots` 与 `/internal/bots` 仍仅 enabled |
 | 并发准入 / 恢复 | Bot 级与用户级“计数 + 创建”在单 orchestrator 进程内按 Bot/用户串行（`KeyedMutex`），并行 `dispatch_bot` 不会超 `maxConcurrent`；每 30s 回收超时 `running`（timeout + 60s 宽限）与积压 `pending`（≥max(timeout, 30min)）为 `timeout`/`WORKER_TIMEOUT` 并写审计；Bot 配置变更写 `bot.create`/`bot.update` 审计；横向扩容前需数据库锁 |
 | Bot Run 存储 | 复用 `worker_run`，新增 `bot_id`/`runtime`/`artifacts`；未新建 `bot_run` 表；结果 `output` 为 `{text, artifacts, truncated, usage}` |
 | Bot Runtime 适配层 | `apps/worker/src/dsh-bot.ts`：DSH 子进程、每 run 隔离 `DSH_BOT_RUNS_DIR/<runId>/{home,work}`、仅执行 MCP 的 run 级 worker 令牌、超时/取消 `harness.close()`、run 目录清理；`api` runtime 保留。Codex/Claude Code **仅 schema 登记，创建/更新/派发均拒绝**；未实现通用插件式 adapter |
 | 所有 Bot 结果经 Main / 无 Bot-to-Bot | 已实现；Bot 无 `list_bots`/`dispatch_bot`/`memory_*`/`request_approval`；仅 Main 可派发并 `wait_bots`；执行 MCP `tools/list` 按 worker 令牌 `allowedTools` 过滤（被授予的高危工具名仍可见以便返回明确审批拒绝；executor 仍见全部工具；DSH Bot 永不被授予高危工具，故只见低风险工具） |
 | 审批与权限 | 已保持：Main 唯一审批申请者；Bot 不能申请/执行审批；DSH profile `approval: never`、只读沙箱、原生工具与 telemetry 全禁用；Bot 只可调执行 MCP 的 `allowedTools` 低风险工具 |
 | 审批结果回灌 Main | **未实现**：沿用 v1.1 非阻塞工单，没有 `get_pending_approvals`；用户批准/拒绝的结果不会自动注入 Main 下一轮 |
-| Bot 配置管理 | 数据库 + API（JWT）；`skillRefs`/`outputSchema`/`environmentProfile` 仅存储、不强制生效；`systemPrompt` 作为不可信配置数据放进任务 prompt；未实现 YAML 种子文件/CLI/Web 管理页（种子在迁移 SQL 内） |
+| Bot 配置管理 | 数据库 + API（JWT）+ `/admin` Owner Console（启停/编辑/新建/低风险工具与限额，真实数据；见 [WEB-CONSOLE-UI.md](WEB-CONSOLE-UI.md)）；`skillRefs`/`outputSchema`/`environmentProfile` 仅存储、不强制生效；`systemPrompt` 作为不可信配置数据放进任务 prompt；未实现 YAML 种子文件/CLI（种子在迁移 SQL 内） |
 | 独立 `agent-runtime` 服务 | **未新增**（偏差：§10.2 假定独立容器）：DSH Main 是 main-agent 的子进程（main-agent 不持有 DB 凭据，但持有 `MCP_CAPABILITY_SECRET`）；DSH Bot 是 worker 的子进程（worker 持有 DB/Redis；DSH 子进程环境 allowlist）。更强隔离留待后续加固 |
 | 资源 | main-agent/worker `mem_limit` 1g；`WORKER_PROCESS_CONCURRENCY` 默认 1；种子 Bot `maxConcurrent`：`dsh-researcher` 1、`api-fast` 2；4C4G 实测待做 |
 | 渠道 / Routine / 多用户 | 未做（V1 仍 Web/API 单用户） |
@@ -36,13 +36,14 @@
 - Worker：`apps/worker/src/dsh-bot.ts`、`apps/worker/src/main.ts`、`apps/worker/dsh/bot-restricted.yml`
 - Orchestrator/数据：`apps/orchestrator/src/bot-service.ts`、`keyed-mutex.ts`、`worker-reaper.ts`、`app.ts`、`worker-service.ts`；`prisma/schema.prisma`、`prisma/migrations/20261230000000_bot_registry/migration.sql`
 - 共享/执行端：`packages/shared/src/{schemas,auth}.ts`；`mcp-server/src/server.ts`（`tools/list` 按 worker `allowedTools` 过滤）
-- 测试/联调：`tests/bots.test.ts` 13 个用例 + `tests/unit.test.ts` 1 个用例（共 14）；`scripts/dsh-e2e/`（`run.mjs`、`bot-run.mjs`、`fake-llm*.mjs`）；`package.json` 脚本 `dsh:e2e`、`dsh:bot-e2e`
+- 测试/联调：`tests/bots.test.ts` 13 个用例 + `tests/unit.test.ts` 1 个用例 + Web Console `tests/admin-api.test.ts` 7 个（全量 45）；`scripts/dsh-e2e/`（`run.mjs`、`bot-run.mjs`、`fake-llm*.mjs`）；`scripts/web-e2e/`（浏览器 E2E）；`package.json` 脚本 `dsh:e2e`、`dsh:bot-e2e`、`e2e:web`
 - 部署/文档：`deploy/docker-compose.core.yml`、`deploy/docker-compose.yml`、`deploy/Dockerfile*`、`.github/workflows/ci-cd.yml`、`.env.example`、`docs/BOT-PLATFORM-V1.md` 等
 
 ### 验证状态
 
 - [x] `pnpm build` 通过（全部 package/app + Web Vite）
-- [x] 全量测试 38/38 通过（基线 24 + 新增 14（`tests/bots.test.ts` 13 + `tests/unit.test.ts` 1）；真实 PostgreSQL 16）
+- [x] 全量测试 45/45 通过（基线 24 + V1 14（`tests/bots.test.ts` 13 + `tests/unit.test.ts` 1）+ Web Console 7（`tests/admin-api.test.ts`）；真实 PostgreSQL 16）
+- [x] 双入口 Web Console：`/` 与 `/admin` 独立入口、无跨端跳转；`pnpm build`、45/45 测试与浏览器 E2E（本地 full 28/28、smoke 14/14）通过；详见 [WEB-CONSOLE-UI.md](WEB-CONSOLE-UI.md)
 - [x] DSH Main fake-model E2E：`pnpm build && pnpm dsh:e2e`（真实 DSH SDK + 真实 `/mcp/main`；7 个平台工具；memory/bots/approval 调用与 SSE `status/approval/delta/done`；`E2E_PASS`）
 - [x] DSH Bot fake-model E2E：`pnpm build` 后 `DSH_E2E_DATABASE_URL=<回环测试库> pnpm dsh:bot-e2e`（真实 `DshBotRuntime` + 真实 DSH SDK + 真实 worker 能力令牌 + 本地 `mcp-server` 执行 MCP + 假模型；`file_read`/`file_write` 最小可见、工具调用成功、成功/超时/取消终态与目录清理）
 - [x] Linux/Docker 核心镜像构建（agent-core，`NPM_REGISTRY=https://registry.npmmirror.com`，约 3GB，Node 24.22.3）与镜像内 fake-model 联调（Main `--network none`、Bot 临时回环 PostgreSQL；均通过）

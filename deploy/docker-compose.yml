@@ -138,6 +138,7 @@ services:
       DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/agent
       REDIS_URL: redis://redis:6379
       QUEUE_DRIVER: bullmq
+      TZ: ${TZ:-Asia/Shanghai}
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:?INTERNAL_TOKEN is required}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
       ADMIN_USER_ID: ${ADMIN_USER_ID:-owner}

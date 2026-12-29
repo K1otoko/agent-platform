@@ -138,6 +138,9 @@ services:
       REDIS_URL: redis://redis:6379
       # DSH Bots require BullMQ. inline mode is local/test only and rejects dsh dispatch.
       QUEUE_DRIVER: bullmq
+      # "Today" counters use the orchestrator's local midnight; keep admin totals
+      # aligned with the owner's timezone (override TZ in .env if needed).
+      TZ: ${TZ:-Asia/Shanghai}
       INTERNAL_TOKEN: ${INTERNAL_TOKEN:?INTERNAL_TOKEN is required}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
       ADMIN_USER_ID: ${ADMIN_USER_ID:-owner}

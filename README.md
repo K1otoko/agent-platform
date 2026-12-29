@@ -4,6 +4,7 @@
 
 - **当前生产已部署并启用 DSH Main**：<https://xpeach.top>（`agent-gateway` → `agent-core` → `agent-exec`，核心机 `MAIN_RUNTIME=dsh`，真实 DeepSeek Key 已配置；`MAIN_PROVIDER=mock` 仅保留为旧 API 回退配置）。生产拓扑、入口凭据位置、防火墙、运维命令、验收记录与已知限制见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。
 - **V1 DSH Main + DSH Bot 已部署到生产并完成真实 Key 验收（2026-12-30）**：`main` `9ec3e28` 经首次 GitHub Actions 全链路部署；真实 DSH 对话、记忆跨会话、`dsh-researcher` 真实浏览器调研（BullMQ + 执行 MCP）与审批拦截均通过。配置、安全边界、验收记录与回退见 [docs/BOT-PLATFORM-V1.md](docs/BOT-PLATFORM-V1.md)；高并发/长时间压测与 Codex/Claude Runtime 尚未完成。
+- **双入口 Web Console 改造（2026-12-30）**：`/` 对话端与 `/admin` Owner Console 管理后台成为两个独立入口，共用登录会话与主题，**不提供对话↔管理端链接、按钮或跳转**。管理端接入真实概览、审批、记忆、审计、Bot 编队与只读运行时页面；全量 45/45 测试、`pnpm build` 与浏览器 E2E（本地 full 28/28、smoke 14/14）通过。详见 [docs/WEB-CONSOLE-UI.md](docs/WEB-CONSOLE-UI.md)。
 - **GitHub 私有仓库**：<https://github.com/K1otoko/agent-platform>。`main` 分支推送后由 GitHub Actions 自动完成校验与三机部署；PR 只运行校验，不部署。
 - 原始文档未改动；修订后的规格在 [docs/AGENT-PLATFORM-SPEC.md](docs/AGENT-PLATFORM-SPEC.md)。
 - 评审问题逐条处置见 [docs/DECISIONS.md](docs/DECISIONS.md)。
@@ -16,8 +17,24 @@
 - **M2 Main 单轮闭环**：登录/JWT、会话/消息、`POST /api/messages` → `streamUrl`、可重放 SSE、Main 工具循环、`memory_write` 工具、40 条/12k token 摘要滚动、Mock/OpenAI/Anthropic/DeepSeek AI SDK provider 适配。
 - **M3 Worker**：状态机、每用户并发 6、深度 2、超时/取消、inline 与 BullMQ 两种队列驱动、独立 `apps/worker`、有限工具循环、输出截断、Main 并行派生 2 个 Worker 后汇总。
 - **M4 审批与执行机**：queued/pending/approved/rejected/expired/consumed 状态机、最多 3 个活跃工单、单次使用、`tool + argsHash` 绑定、原子校验消费、executor/worker 能力令牌、MCP Streamable HTTP 服务端、文件路径防逃逸、shell 白名单、Playwright 共享 profile 实现（可注入 FakeBrowser 测试）。
-- **M5 Web 与审计**：React 19 + Vite + Arco 面板（对话/审批/记忆/审计）、`traceId` 全链路审计查询、Dockerfile/compose/nginx、人工登录浏览器脚本。
-- **V1 DSH（本地实现，未在生产启用）**：`MAIN_RUNTIME=dsh` 的 DSH Main（stock `sdk` profile + 受限 patch，每轮独立 DSH 子进程）、平台工具 MCP（`memory_search/memory_write/list_bots/dispatch_bot/wait_bots/cancel_bot/request_approval`）、Bot 注册表与派发 API（种子 Bot `dsh-researcher`、`api-fast`）、DSH Bot 运行时（仅 BullMQ；每次 run 隔离 DSH home/work，仅执行 MCP 能力令牌）。详见 [docs/BOT-PLATFORM-V1.md](docs/BOT-PLATFORM-V1.md)。
+- **M5 Web 与审计**：React 19 + Vite + TanStack Query 双入口界面（`/` 对话、`/admin` Owner Console）、`traceId` 全链路审计查询、Dockerfile/compose/nginx、人工登录浏览器脚本；Arco 依赖保留但已不再使用。
+- **V1 DSH（已部署到生产，2026-12-30）**：`MAIN_RUNTIME=dsh` 的 DSH Main（stock `sdk` profile + 受限 patch，每轮独立 DSH 子进程）、平台工具 MCP（`memory_search/memory_write/list_bots/dispatch_bot/wait_bots/cancel_bot/request_approval`）、Bot 注册表与派发 API（种子 Bot `dsh-researcher`、`api-fast`）、DSH Bot 运行时（仅 BullMQ；每次 run 隔离 DSH home/work，仅执行 MCP 能力令牌）。详见 [docs/BOT-PLATFORM-V1.md](docs/BOT-PLATFORM-V1.md)。
+
+## Web 界面：双入口
+
+按 2026-12-30 的 UI 改造，**对话与管理端不再互相跳转**，而是两个独立入口：
+
+| 入口 | 用途 | 主要页面 |
+|---|---|---|
+| <http://127.0.0.1:8088/>（生产 <https://xpeach.top/>） | 对话端：专注会话与执行 | 欢迎/会话、流式回复、内嵌审批卡、本轮上下文 Sheet |
+| <http://127.0.0.1:8088/admin>（生产 <https://xpeach.top/admin>） | Owner Console：治理与追溯 | 概览、审批、记忆、审计、Bot 编队、策略与运行时 |
+
+- 共用管理员登录会话与深浅色主题；退出登录或 401 后两端会话一并清除。
+- 对话端没有“管理后台/审批中心”等入口；管理端没有“返回对话/查看来源对话”等链接；审批详情中的来源会话只显示标题文本。
+- 管理端使用真实 API：`GET /api/admin/overview`、`GET /api/admin/bots`、`GET /api/audit?limit&traceId&actor&action`，以及既有审批、记忆/项目与 Bot 接口。Bot 仍只能由 Main 派发，记忆仍只由 Main 写入，审批仍由 Orchestrator 校验并一次性消费。
+- 设计语言：瓷白环境光 + 磨砂玻璃；对话端更沉浸，管理端“Porcelain Console”更密、更扁平；支持深色主题、命令面板（`Ctrl/⌘ K`）、管理端 `Ctrl/⌘ 1–6` 与 390px 移动端抽屉。
+- 详细页面/接口/质量修复/已知边界见 [docs/WEB-CONSOLE-UI.md](docs/WEB-CONSOLE-UI.md)。
+- 浏览器 E2E：`pnpm e2e:web`（默认只读 `smoke`；`WEB_E2E_MODE=full` 仅用于一次性本地栈）。说明见 [scripts/web-e2e/README.md](scripts/web-e2e/README.md)。
 
 ## GitHub Actions（CI/CD）
 
@@ -129,7 +146,7 @@ WORKER_MODEL=openai-compatible:你的模型名
 
 ## V1 DSH Main + DSH Bot（可选，默认关闭）
 
-DSH 是 v1 的 Agent Runtime 扩展：Main 仍是唯一长期记忆所有者与审批申请者，Bot 是一次性专家，所有 Bot 结果经 Main 汇总；Bot 之间不直接通信。**2026-12-30 已部署到生产并启用 `MAIN_RUNTIME=dsh`，真实 Key 验收通过**；V1 代码、本地测试（全量 38/38）、`pnpm build`、DSH Main / DSH Bot fake-model 联调、Linux 核心镜像构建与镜像内联调、首次 Actions 三机部署与真实 DeepSeek 验收均已完成；高并发/长时间压测仍待做。
+DSH 是 v1 的 Agent Runtime 扩展：Main 仍是唯一长期记忆所有者与审批申请者，Bot 是一次性专家，所有 Bot 结果经 Main 汇总；Bot 之间不直接通信。**2026-12-30 已部署到生产并启用 `MAIN_RUNTIME=dsh`，真实 Key 验收通过**；V1 代码、本地测试（全量 45/45）、`pnpm build`、DSH Main / DSH Bot fake-model 联调、Linux 核心镜像构建与镜像内联调、首次 Actions 三机部署与真实 DeepSeek 验收均已完成；高并发/长时间压测仍待做。
 
 - **DSH Main**：`.env` 设 `MAIN_RUNTIME=dsh`。DSH 经平台工具 MCP（7 个工具）使用记忆、Bot 调度与审批；每轮启动新的 DSH 子进程，上下文由平台 prompt（预取 facts/projects/摘要 + 近期消息）携带，不恢复 DSH Session；助手文本按步骤提交，非逐 token 流。
 - **DSH Bot**：`bot_definition` + `worker_run.bot_id/runtime/artifacts`，种子 Bot `dsh-researcher`（DSH，浏览器只读调研）与 `api-fast`（API/mock 回退）；DSH Bot **必须 `QUEUE_DRIVER=bullmq`**（inline 拒绝派发），每次 run 使用隔离 DSH home/work 与仅限 `allowedTools` 的执行 MCP 令牌。
@@ -148,7 +165,7 @@ DSH 是 v1 的 Agent Runtime 扩展：Main 仍是唯一长期记忆所有者与�
 
 - `记住我不爱早起`：Main 调用 `memory_write`，随后 `我有什么偏好？`、甚至新建会话后再问都能召回。
 - `帮我做一份云南旅游攻略`：Main 派生 2 个 Worker 并行执行，`wait_workers` 汇总输出。
-- `提交表单`：Main 通过 `request_approval` 创建 `web.submit` 工单；到“审批”页拒绝/通过（mock 下没有真实页面，批准会执行为失败并记录，不会假装成功）。
+- `提交表单`：Main 通过 `request_approval` 创建 `web.submit` 工单，审批卡直接出现在当前对话；可在对话内或 Owner Console 的审批页拒绝/通过（mock 下没有真实页面，批准会执行为失败并记录，不会假装成功）。
 
 服务启动后可执行 `pnpm smoke`（读取 `.env` 的 `ADMIN_USER_ID/ADMIN_PASSWORD`，默认请求 `http://127.0.0.1:3000`）自动验证“记住偏好 → 新问题召回”并检查最终回答包含该偏好。
 
@@ -162,7 +179,7 @@ pnpm test
 - 如果已有可用的测试库，可设置 `TEST_DATABASE_URL=postgresql://.../agent_test`，全局 setup 会跳过内嵌启动。
 - 测试会清空测试库表数据，切勿指向生产库。
 - 覆盖：M1 记忆鉴权/召回/过期/项目历史；M2 工具写记忆、跨会话召回、SSE、摘要滚动、审计 API；M3 双 Worker 并行汇总、并发上限、深度限制、超时；M4 未审批拦截、审批一次性执行、重放拒绝、参数绑定、排队/过期、路径约束、shell 白名单；以及协议/令牌/URL/密码等单测。
-- V1 新增 `tests/bots.test.ts` 13 个用例（Bot 注册表 CRUD/鉴权/校验、派发、并发准入、孤儿回收、inline 模式 DSH 拒绝、Main 工具与 `/mcp/main` 等）与 `tests/unit.test.ts` 1 个 DSH Main prompt 边界用例；测试文件由 5 个增至 6 个。**全量 38/38 通过（基线 24 + 新增 14）**；`pnpm build` 通过（全部 package/app + Web Vite）。
+- V1 新增 `tests/bots.test.ts` 13 个用例（Bot 注册表 CRUD/鉴权/校验、派发、并发准入、孤儿回收、inline 模式 DSH 拒绝、Main 工具与 `/mcp/main` 等）与 `tests/unit.test.ts` 1 个 DSH Main prompt 边界用例；Web Console 改造新增 `tests/admin-api.test.ts` 7 个用例（管理端概览/权限/健康降级、Bot 管理列表、审计查询/筛选/参数校验）。**全量 7 个测试文件 45/45 通过**；`pnpm build` 通过（全部 package/app + Web Vite）。
 - 自动化测试中的审批/执行路径仍用注入的 `FakeBrowser`，不依赖网络/Chromium；生产执行机已实际安装 Chromium 并验收了 MCP 的 `browser_open`/`browser_close`，本地首次使用仍可按上面的登录步骤操作。
 
 ## 常用检查
@@ -184,4 +201,4 @@ pnpm db:deploy      # 应用 prisma/migrations
 
 ## 已知边界
 
-详见规格 §12 与 [docs/BOT-PLATFORM-V1.md](docs/BOT-PLATFORM-V1.md) §5：无附件上传、无企业微信完整回调、事件总线在进程内、无多租户/向量库；DSH V1 仅支持 DSH/API 两种 Bot Runtime，Codex/Claude Code、Web Bot 管理 UI、DSH 会话恢复、真实 Key 推理、真实执行机与生产启用均未完成（DSH Main/Bot 的 fake-model 端到端已在本地通过）。生产环境已通过 Docker Compose 部署为三机架构并完成联调；当前只配置了 Mock provider，真实模型 Key 仍需你提供。部署状态与验收证据见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。
+详见规格 §12、[docs/BOT-PLATFORM-V1.md](docs/BOT-PLATFORM-V1.md) §5 与 [docs/WEB-CONSOLE-UI.md](docs/WEB-CONSOLE-UI.md)：无附件上传、无企业微信完整回调、事件总线在进程内、无多租户/向量库；DSH V1 仅支持 DSH/API 两种 Bot Runtime，Codex/Claude Code、DSH 会话恢复、审批结果自动回灌仍未完成；高并发/长时间压测与真实 Key 失败/超时边界演练未做。本地默认 Mock provider；生产已通过 Docker Compose 部署为三机架构，核心机 `MAIN_RUNTIME=dsh` 并配置真实 DeepSeek Key（2026-12-30 完成真实 Key、真实执行机与 BullMQ 验收）。部署状态与验收证据见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。

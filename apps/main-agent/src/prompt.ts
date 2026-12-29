@@ -16,7 +16,7 @@ export const MAIN_SYSTEM_PROMPT = `你是用户的第二自我，是唯一持有
 
 【高风险动作】
 - 任何外部副作用写操作（提交、发布、评论、下单、删除、shell 执行）都必须调用 request_approval 创建工单，并给出人能看懂的 summary 与精确的 tool/args。
-- request_approval 只创建待审批工单，不会立即执行。不要声称动作已经完成；用户批准后由 Orchestrator 调度执行。
+- request_approval 只创建待审批工单，不会立即执行。工单会直接显示在当前对话的审批卡上；请用户在那里确认或拒绝，不要引导用户去其他页面。不要声称动作已经完成；批准后由 Orchestrator 调度执行。
 - 用户拒绝的动作，本轮不再尝试，也不换等价方式绕过。
 
 【输出】

@@ -26,7 +26,7 @@
   `CI and deploy` 会触发流水线；Pull Request 只执行 `verify`，不持有部署密钥。
   流水线顺序：
 
-  1. `verify`：Node **24.22.3** + pnpm 11，执行安装、全量构建、全量 38 项测试（基线 24 + 新增 14），并上传 `web-dist` artifact。V1 起所有 Dockerfile 统一 `node:24.22.3-bookworm-slim`。
+  1. `verify`：Node **24.22.3** + pnpm 11，执行安装、全量构建、全量 45 项测试（基线 24 + V1 14 + Web Console 7），并上传 `web-dist` artifact。V1 起所有 Dockerfile 统一 `node:24.22.3-bookworm-slim`。
   2. `deploy-exec`：`git archive` 同步源码到执行机，重建 MCP 镜像，启动后校验真实 Chromium。
   3. `deploy-core`：同步源码，Docker Compose 构建并应用迁移，等待健康检查，再检查
      Orchestrator 内部 db/memory/mcp/redis 探针。
@@ -257,7 +257,7 @@ pkill -f '^python3 -m http.server 18080'
 
 ## 8. 2026-12-29 验收记录
 
-> 以下为 v1.1 基线的验收记录（当时 24 项测试）；V1 后全量 38 项测试（基线 24 + 新增 14）通过、`pnpm build` 通过；V1 DSH 已于 2026-12-30 启用并完成真实 Key 验收，记录见 §10 与 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md)。
+> 以下为 v1.1 基线的验收记录（当时 24 项测试）；V1 后全量 38 项测试、Web Console 改造后全量 45 项测试通过，`pnpm build` 通过；V1 DSH 已于 2026-12-30 启用并完成真实 Key 验收，记录见 §10 与 [BOT-PLATFORM-V1.md](BOT-PLATFORM-V1.md)；Web Console 记录见 §11 与 [WEB-CONSOLE-UI.md](WEB-CONSOLE-UI.md)。
 
 - 本地 TypeScript 全量编译、Web 类型检查与 Vite 生产构建通过；真实 PostgreSQL 16 上
   **24 个测试全部通过**（此前记录为 22 个，后续新增健康探针与队列名回归测试）。
@@ -288,6 +288,9 @@ pkill -f '^python3 -m http.server 18080'
 - 执行机云防火墙既有 5432 全来源放行规则建议删除；核心机云防火墙未使用的 80/443
   放行规则也建议一并复核。
 - 单管理员账号；多租户、附件、向量记忆、企业微信完整回调等仍是 v1.1 暂缓项。
+- Web Console 管理端 API（`/api/admin/*`、`/api/audit`）目前仅要求已登录 JWT，依赖“只有单管理员 owner 可登录”的现状；开放多用户前需补 owner 角色/授权。审计接口返回原始 payload/result。
+- 浏览器 E2E（`pnpm e2e:web`）未纳入 CI，需要真实浏览器/管理员凭据与一次性本地库；生产验收仅运行只读 `smoke`。
+- Arco Design 仍在 `package.json` 依赖中但已不参与构建产物；清理依赖会变更 lockfile，留待单独验证。
 
 ## 10. V1 DSH Main + DSH Bot 启用、验收与回退（2026-12-30 已启用）
 
@@ -311,7 +314,7 @@ pkill -f '^python3 -m http.server 18080'
   ```
 
   或提交并 push 到 `main` 走 Actions（verify → deploy-exec → deploy-core → deploy-gateway）。迁移 `20261230000000_bot_registry` 由 `migrate` 服务应用，同时写入种子 Bot `dsh-researcher`（DSH）与 `api-fast`（API/mock）。
-- **验证**：`docker compose ... ps` 中 postgres/redis/memory-service/main-agent/orchestrator healthy、worker Up；`scripts/verify-orchestrator.mjs` 探针 db/memory/mcp/redis 全 ok 且 `queueDriver=bullmq`；main-agent `/health` 返回 `"runtime":"dsh"`；`GET /api/bots` 可见种子 Bot。**2026-12-30 已完成**：`pnpm build`；全量 38/38 测试；fake-model 端到端（Main / Bot）；在 agent-core 用 npmmirror 构建的核心镜像内再次跑通两个 fake-model E2E（Main `--network none`，Bot 临时回环 PostgreSQL）；首次 GitHub Actions 全链路（执行机 MCP、核心镜像/迁移/种子、网关均更新，三机 healthy）；核心机切 `MAIN_RUNTIME=dsh` 后真实 Key 验收：普通对话（usage 2860/26）、`memory_write` + 跨会话召回（验收记忆随后删除，剩余 0）、`dsh-researcher` 真实派发（run `wr_2g6drcewm1sbazf90i`，runtime `dsh`、succeeded、真实 example.com 只读浏览、usage 8933/454，审计含 `dsh.turn`）、`request_approval` 工单 `ap_l9zrz65u7jkb77tivs` 创建后由验收脚本以管理员账号拒绝（`execution_result` 为空、未执行）。验收后无残留 DSH 子进程、worker run 目录 0、main-agent 错误日志 0；核心机内存约 1146/3718MiB，main-agent/worker/orchestrator 各约 118/103/125MiB。**未完成**：高并发/长时间压测、真实 Key 失败/超时/取消边界演练、回退演练。
+- **验证**：`docker compose ... ps` 中 postgres/redis/memory-service/main-agent/orchestrator healthy、worker Up；`scripts/verify-orchestrator.mjs` 探针 db/memory/mcp/redis 全 ok 且 `queueDriver=bullmq`；main-agent `/health` 返回 `"runtime":"dsh"`；`GET /api/bots` 可见种子 Bot。**2026-12-30 已完成**：`pnpm build`；V1 当时全量 38/38 测试、Web Console 改造后全量 45/45 测试；fake-model 端到端（Main / Bot）；在 agent-core 用 npmmirror 构建的核心镜像内再次跑通两个 fake-model E2E（Main `--network none`，Bot 临时回环 PostgreSQL）；首次 GitHub Actions 全链路（执行机 MCP、核心镜像/迁移/种子、网关均更新，三机 healthy）；核心机切 `MAIN_RUNTIME=dsh` 后真实 Key 验收：普通对话（usage 2860/26）、`memory_write` + 跨会话召回（验收记忆随后删除，剩余 0）、`dsh-researcher` 真实派发（run `wr_2g6drcewm1sbazf90i`，runtime `dsh`、succeeded、真实 example.com 只读浏览、usage 8933/454，审计含 `dsh.turn`）、`request_approval` 工单 `ap_l9zrz65u7jkb77tivs` 创建后由验收脚本以管理员账号拒绝（`execution_result` 为空、未执行）。验收后无残留 DSH 子进程、worker run 目录 0、main-agent 错误日志 0；核心机内存约 1146/3718MiB，main-agent/worker/orchestrator 各约 118/103/125MiB。**未完成**：高并发/长时间压测、真实 Key 失败/超时/取消边界演练、回退演练。
 - **回退**：核心机 `.env` 把 `MAIN_RUNTIME` 改回 `api`（或删除该行），然后：
 
   ```bash
@@ -321,3 +324,21 @@ pkill -f '^python3 -m http.server 18080'
   只重建 main-agent，恢复旧 API Main 链路；DSH 卷保留但不再使用。需要停用 DSH Bot 时：`PATCH /api/bots/dsh-researcher {"enabled":false}`（用户 JWT）。镜像/配置问题按 §2 回滚提交并重新走流水线。
 - **日志与清理**：`docker compose ... logs --tail=100 main-agent`（DSH Main 错误）、`worker`（DSH Bot run 状态/超时/取消）、`orchestrator`（Bot 派发/审批/SSE）；DSH 子进程 session 日志在 `dsh-main-data` 卷，Bot 崩溃残留目录在 `dsh-worker-data` 卷的 `/data/dsh-worker/runs/<runId>`。确认无活跃 run/turn 后按 BOT-PLATFORM-V1.md §6 清理陈旧目录，不要删除卷根或生产数据库。
 - **安全提醒**：DSH profile 的原生工具禁用、telemetry 关闭、只读沙箱与 Bot 执行 MCP allowlist 是硬边界，不要通过环境变量或 profile 放宽；不要把 `/mcp/main`（main-agent 3002）暴露到网关/公网；Bot 永远不获得平台 MCP/Memory/审批令牌；绝不使用或暴露 DSH 桌面登录态/桌面凭据。
+
+## 11. Web Console 双入口发布与验收（2026-12-30）
+
+> 双入口改造的页面、接口与质量修复见 [WEB-CONSOLE-UI.md](WEB-CONSOLE-UI.md)。本节只记录发布/运维相关事项。
+
+- **部署内容**：`apps/web` 新构建产物（CSS 105.43 KB、JS 383.13 KB）由 `deploy-gateway` 原子切换到 `/var/www/agent-platform`；`/` 对话端与 `/admin` Owner Console 为同一 SPA 的两条路径，nginx 既有 `try_files $uri $uri/ /index.html` 已覆盖 `/admin`，无需修改站点配置。orchestrator 新增 `/api/admin/overview`、`/api/admin/bots`、`GET /api/audit`，随核心机重建生效；本轮无数据库迁移、无新增必需环境变量。
+- **时区**：核心 compose 为 orchestrator 新增默认 `TZ=Asia/Shanghai`（可在 `.env` 用 `TZ` 覆盖），使“今日会话/消息/运行/审批”等日界与管理员本地日期一致；部署后如修改该值只需重建 orchestrator 容器。
+- **发布步骤**：合并到 `main` 并 push，等待 GitHub Actions verify（全量构建 + 45 项测试）→ deploy-exec → deploy-core → deploy-gateway 全绿；不手工改服务器 `.env`、不手工覆盖静态目录。
+- **验收（只读，不创建/批准生产高风险动作）**：
+
+  ```bash
+  # 管理员凭据通过环境变量或文件提供，不要写入命令行历史/日志
+  WEB_E2E_BASE_URL=https://xpeach.top WEB_E2E_PASSWORD_FILE=/secure/admin-password.txt pnpm e2e:web
+  ```
+
+  脚本为只读 `smoke`，覆盖 `/` 与 `/admin` 登录、共享会话、真实概览/审批/记忆/审计/Bot/设置渲染、命令面板、移动端抽屉、401 清理与退出登录，并断言无跨端链接/按钮/跳转、无横向溢出、无控制台错误。
+- **验收结果**：生产部署与只读 smoke 结果记录在 `AGENTS.md` §0 与本次发布记录（网关 `/admin` 应返回 SPA HTML；管理员登录后概览显示真实健康状态、`DSH Main` 在线、`MCP`/`Redis` 正常）。
+- **回退**：仅 UI 问题时可回退到上一版 `main` 提交并重新走流水线（或从 Actions artifact 恢复上一版 Web 静态目录）；orchestrator 新增接口向后兼容，旧前端不依赖它们。核心机若因 `TZ` 默认值产生运维疑问，可移除该环境变量并仅重建 orchestrator。不要在线上直接手改或删除生产数据库/审批数据。

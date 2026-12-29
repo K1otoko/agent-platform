@@ -7,11 +7,12 @@
 
 - 需求基线已从原始 v1.0 修订为 **v1.1**；原桌面 `DOC` 文件夹的两份文档保留未改。
 - 代码、测试、文档已复制到桌面 `C:\Users\73689\Desktop\agent-platform`，工作区 `C:\Users\73689\Documents\deepseek-harness\default-workspace\agent-platform` 保留开发副本。**改代码时确认当前在改哪一份，并同步另一份。Git 仓库目前在工作区副本，桌面交付副本因 Windows 拒绝 `git.exe` 写入 `.git` 锁文件而不含 `.git`；提交前把桌面副本的改动同步到工作区。**
-- 本地 Mock 模式已跑通；**V1 全量 38/38 测试通过（基线 24 + 新增 14），`pnpm build` 通过（全部 package/app + Web Vite）**。
+- 本地 Mock 模式已跑通；**全量 7 个测试文件 45/45 通过（基线 24 + V1 14 + Web Console 7），`pnpm build` 通过（全部 package/app + Web Vite）**。
 - **V1 DSH Main + DSH Bot 已在本地实现（2026-12-30）**：`MAIN_RUNTIME=dsh` 的 DSH Main、平台工具 MCP（7 个工具）、Bot 注册表/派发 API、DSH Bot 运行时（仅 BullMQ）与两个受限 DSH profile 已落地。**本地 fake-model 端到端联调通过**：DSH Main（`pnpm build && pnpm dsh:e2e`：真实 DSH SDK + 真实 `/mcp/main`，7 个平台工具与记忆/Bot/审批调用）与 DSH Bot（`pnpm build` 后 `DSH_E2E_DATABASE_URL=postgresql://postgres@127.0.0.1:55432/agent_test pnpm dsh:bot-e2e`：真实 `DshBotRuntime` + 真实 DSH SDK + 真实 worker 能力令牌 + 本地 `mcp-server` 执行 MCP + 假模型；仅见 `file_read`/`file_write`，成功/超时/取消终态与目录清理）。两者均为可选联调、不属于 `pnpm test`；DSH Bot 脚本只用回环测试库、不经过 BullMQ/真实执行机。测试文件由 5 个增至 6 个，**全量 38/38 通过（基线 24 + 新增 14：`tests/bots.test.ts` 13、`tests/unit.test.ts` 1）**；`pnpm build` 通过。**Linux/Docker 镜像已在 agent-core 上用 npmmirror 构建成功（3GB，Node 24.22.3），镜像内 DSH Main / DSH Bot fake-model 联调均通过**；**真实 DeepSeek API Key 推理、真实执行机 MCP、真实 BullMQ 队列全链路与真实模型验证已于 2026-12-30 在生产通过（见下条）；高并发/长时间压测与 Codex/Claude 等仍未验收**；详见 [docs/BOT-PLATFORM-V1.md](docs/BOT-PLATFORM-V1.md)。
 - **V1 已部署到生产并完成真实 Key 验收（2026-12-30）**：`main` `9ec3e28` 经首次 GitHub Actions 全链路部署（执行机 MCP、核心机新镜像/迁移/种子、网关均更新）；核心机 `.env` 显式 `MAIN_RUNTIME=dsh` 并配置真实 `DEEPSEEK_API_KEY`，`main-agent /health` 返回 `runtime:"dsh"`。真实验收通过：① 普通对话返回“DSH Main 真实模型验收通过。”（usage 2860/26）；② `memory_write` 写入后新会话召回成功，验收记忆已删除（剩余 0）；③ `dsh-researcher` 真实派发 run `wr_2g6drcewm1sbazf90i`：runtime `dsh`、`succeeded`、真实 example.com 只读浏览、usage 8933/454，审计含 `dsh.turn`；④ `request_approval` 工单 `ap_l9zrz65u7jkb77tivs`（`shell.exec`）创建后由验收脚本以管理员账号拒绝，`execution_result` 为空、未执行。验收后无残留 DSH 子进程、worker run 目录 0、各主服务内存 <130MiB（主机约 1146/3718MiB），main-agent 无 error 日志。验收对话标题为 `V1验收-*`，已拒绝工单与运行审计保留作证据。
 - **生产三机已部署并验收（2026-12-29；2026-12-30 升级并启用 V1 DSH）**：<https://xpeach.top>，核心机当前 `MAIN_RUNTIME=dsh`，真实 DSH Main 在线；`MAIN_PROVIDER=mock` 仅为旧 API 路径保留的配置（DSH 不使用）。入口、拓扑、防火墙、账号凭据位置、运维命令和验收记录见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。
 - **GitHub 私有仓库与 CI/CD 已建立**：<https://github.com/K1otoko/agent-platform>，`main` 分支推送触发 `.github/workflows/ci-cd.yml`（校验通过后执行机 → 核心机 → 网关）。Actions 唯一 Secret 为 `DEPLOY_SSH_PRIVATE_KEY`，CI 中只用于 SSH 到三台服务器；同一密钥对也注册为写权限 Deploy key 供工作区推送。PR 不部署。
+- **Web Console 双入口改造（2026-12-30）**：`/` 对话端与 `/admin` Owner Console 为两个独立入口，共用登录会话/主题，**不提供对话↔管理端链接、按钮或跳转**；对话内嵌审批卡、本轮上下文、管理端真实概览/审批/记忆/审计/Bot 编队/只读运行时已落地；新增 `/api/admin/overview`、`/api/admin/bots`、`/api/audit` 查询。浏览器 E2E 本地 `full` 28/28、`smoke` 14/14 通过；合并 `main` 后由 CI 部署并做生产只读 smoke。详见 [docs/WEB-CONSOLE-UI.md](docs/WEB-CONSOLE-UI.md)。
 
 ## 1. 不可违反的设计约束
 
@@ -63,11 +64,12 @@
 - 里程碑与当前完成状态：`docs/MILESTONES.md`
 - 生产部署、运维与验收：`docs/DEPLOYMENT.md`
 - V1 DSH 开发/配置/安全边界/启用与回退：`docs/BOT-PLATFORM-V1.md`
+- 双入口 Web Console（路由、页面、管理 API、E2E、边界）：`docs/WEB-CONSOLE-UI.md`
 - DSH + Bot 编队完整设计（含“实施状态（V1）”）：`docs/DSH-BOT-PLATFORM-DESIGN.md`
 - 使用/部署/模型配置：`README.md`
 - 新增架构决策时：同时改 `AGENTS.md`（如影响长期约束）、规格对应章节和必要的测试；不要只口头约定。
 
-v1.1 明确不做/暂缓：多租户、向量库、知识库上传、Worker 消息总线、自动模型路由、附件上传、完整企业微信回调。**V1 已接入 DSH Main 与 DSH Bot**（受限 profile + 执行 MCP allowlist + BullMQ，见 §1 第 8–10 条）；Codex/Claude Code CLI Runtime、Web Bot 管理 UI、DSH 会话恢复、独立 agent-runtime 沙箱容器仍暂缓。
+v1.1 明确不做/暂缓：多租户、向量库、知识库上传、Worker 消息总线、自动模型路由、附件上传、完整企业微信回调。**V1 已接入 DSH Main 与 DSH Bot**（受限 profile + 执行 MCP allowlist + BullMQ，见 §1 第 8–10 条）；**Web 管理端已落地**（`/admin` Owner Console：概览/审批/记忆/审计/Bot 编队/只读运行时，见 [docs/WEB-CONSOLE-UI.md](docs/WEB-CONSOLE-UI.md)）；Codex/Claude Code CLI Runtime、DSH 会话恢复、审批结果自动回灌、独立 agent-runtime 沙箱容器仍暂缓。
 
 ## 3. 技术栈与目录
 
@@ -77,7 +79,7 @@ v1.1 明确不做/暂缓：多租户、向量库、知识库上传、Worker 消�
 - AI SDK 6.0.355（OpenAI/Anthropic/DeepSeek 适配）+ Mock/Scripted provider
 - DSH `@deepseek-ai/dsh` / `@deepseek-ai/dsh-sdk-client` `0.4.0-rc.2`（V1 Main/Bot Runtime；受限 `sdk` profile）
 - MCP 官方 SDK 1.32.3，Streamable HTTP 无状态服务端
-- React 19 + Vite 8 + Arco + TanStack Query
+- React 19 + Vite 8 + TanStack Query（Arco 依赖保留但已不使用）
 - Playwright 1.66；真实浏览器需另行 `playwright install chromium`，测试用注入的 FakeBrowser
 
 关键文件：
@@ -92,12 +94,15 @@ v1.1 明确不做/暂缓：多租户、向量库、知识库上传、Worker 消�
 - `apps/main-agent/src/prompt.ts`、`tools.ts`：Main 提示词、工具循环与工具实现
 - `apps/main-agent/src/dsh-main.ts`、`main-tools-mcp.ts`、`apps/main-agent/dsh/main-restricted.yml`：DSH Main、平台工具 MCP（`/mcp/main`）与受限 profile
 - `apps/orchestrator/src/bot-service.ts`、`prisma/migrations/20261230000000_bot_registry/migration.sql`：Bot 注册表/派发校验、种子 Bot（`dsh-researcher`、`api-fast`）与 `worker_run` 新列
+- `apps/orchestrator/src/admin-service.ts`、`app.ts`：管理端概览/健康探测、Bot 管理列表、审计查询 API
 - `apps/worker/src/main.ts`、`packages/worker-runtime/src/index.ts`：BullMQ Worker 与一次性 Worker 运行时
 - `apps/worker/src/**`、`apps/worker/dsh/bot-restricted.yml`：DSH Bot 执行（按 `runtime` 路由、隔离 run 目录）与受限 profile
+- `apps/web/src/`：双入口界面。`App.tsx` 按 pathname 路由；`chat/ChatSurface.tsx`；`admin/{AdminSurface,OverviewPage,ApprovalsPage,MemoryPage,AuditPage,BotsPage,SettingsPage}.tsx`；`ui/`（登录、Overlay、Toast、CommandPalette、控件、图标）；`styles/{base,chat,admin,app}.css`。**对话↔管理端不得新增链接/跳转**
 - `scripts/dsh-e2e/`：fake-model 端到端联调（`pnpm build && pnpm dsh:e2e`；`pnpm build` 后 `DSH_E2E_DATABASE_URL=<回环测试库> pnpm dsh:bot-e2e`；不调用真实推理，不属于 `pnpm test`，DSH Bot 脚本仅用回环测试库）
+- `scripts/web-e2e/`：真实浏览器 E2E（`pnpm e2e:web`；默认只读 `smoke`，`WEB_E2E_MODE=full` 仅用于一次性本地栈；说明见 `scripts/web-e2e/README.md`）
 - `mcp-server/src/server.ts`、`http.ts`、`browser.ts`、`files.ts`、`shell.ts`：执行机工具与安全边界
 - `prisma/schema.prisma`、`prisma/migrations/20261229000000_init/migration.sql`：数据库与 pg_trgm/GIN 索引
-- `tests/`：6 个测试文件，**38 个用例全部通过（基线 24 + 新增 14（`tests/bots.test.ts` 13 + `tests/unit.test.ts` 1））**
+- `tests/`：7 个测试文件，**45 个用例全部通过（基线 24 + V1 14（`tests/bots.test.ts` 13 + `tests/unit.test.ts` 1）+ Web Console 7（`tests/admin-api.test.ts`））**
 
 ## 4. 本地开发/验证
 
@@ -136,6 +141,7 @@ pnpm test
 - V1 DSH fake-model 端到端（均通过）：① `pnpm build && pnpm dsh:e2e`（DSH Main：假模型 + 桩 Orchestrator/Memory + 真实 DSH Main 与真实 `/mcp/main`，输出 `E2E_PASS`）；② `pnpm build` 后 `DSH_E2E_DATABASE_URL=postgresql://postgres@127.0.0.1:55432/agent_test pnpm dsh:bot-e2e`（DSH Bot：仅回环测试库，脚本 `scripts/dsh-e2e/bot-run.mjs`；真实 `DshBotRuntime` + 真实 DSH SDK + 真实 worker 能力令牌 + 本地 `mcp-server` 执行 MCP + 假模型，验证最小工具可见、工具调用、成功/超时/取消与目录清理）。两者均为可选联调，不是 CI 阻塞步骤，也不属于 `pnpm test`；不覆盖真实推理、真实执行机或 BullMQ。另在 agent-core 上以 npmmirror 构建的 Linux 镜像内验证：`--network none` 跑通 DSH Main E2E，临时回环 PostgreSQL + `--network host` 跑通 DSH Bot E2E（镜像构建与验证见 docs/BOT-PLATFORM-V1.md §7）。生产真实 Key/真实执行机/BullMQ 已于 2026-12-30 验收通过（见 §0）；高并发/长时间稳定性压测未做。
 - 真实模型 provider：DSH Main/Bot 已用真实 DeepSeek Key 于 2026-12-30 在生产验收（见 §0）；旧 API provider 与汇总模型仍只做构建/单测验证，不应假定已真实验收；`MAIN_PROVIDER=mock` 保留为旧 API 回退路径。
 - 本机未安装真实 Chromium；自动化测试的浏览器链路用 FakeBrowser。生产执行机已实际安装 Chromium，并通过 MCP `browser_open`/`browser_close` 验收真实页面操作。
+- 浏览器 E2E（Web Console）：`pnpm e2e:web`（默认为只读 `smoke`，可对生产运行；`WEB_E2E_MODE=full` 会创建/修改/删除数据，脚本只允许回环地址，除非显式 `WEB_E2E_ALLOW_REMOTE_WRITES=1`）。需要运行中的 Web 构建与栈、`WEB_E2E_PASSWORD`（或 `ADMIN_PASSWORD`/`WEB_E2E_PASSWORD_FILE`）与本地 Edge/Chrome 或 Playwright Chromium；说明见 `scripts/web-e2e/README.md`。2026-12-30 本地结果：full **28/28**、smoke **14/14**；生产只读 smoke 在部署后执行。
 
 ## 5. 三台云服务器（2026-12-29 已部署并验收）
 
@@ -153,7 +159,7 @@ pnpm test
 - 云防火墙本次在腾讯轻量控制台新增了核心机 TCP 3000 的四条来源规则、执行机 TCP 8080 的两条来源规则；阿里云安全组原有 22/80/443 未改。执行机原有“TCP 5432 对 0.0.0.0/0 允许”的规则**保留未删**（UFW 拦截且无监听器，建议确认后清理）；核心机原有 80/443 放行也建议复核。
 - 两台腾讯云主机已配置 Docker Hub 内网镜像 `https://mirror.ccs.tencentyun.com`；npm 使用 npmmirror。Playwright 镜像大文件易在 30 秒读超时处重试，执行机已缓存三个官方压缩包于 `/opt/agent-platform/playwright-mirror`（约 342 MB）；镜像重建时临时本地源方法见部署手册，构建后必须停掉临时源并删除 UFW 临时放行。
 - 内部网关→核心→MCP 的链路是公网 IP 上 HTTP + 来源白名单，未启用 TLS/mTLS；在加私有网络或链路加密前不要扩大白名单。事件总线在进程内，orchestrator 重启会丢失未完成的 SSE trace。
-- **自动部署**：push 到 `main` 或手动运行 Actions workflow `CI and deploy`。流水线顺序固定为 verify（Node 24.22.3、安装、全量构建、全量 38 项测试（基线 24 + 新增 14）、上传 Web artifact）→ deploy-exec（更新源码、构建并启动 MCP、真实浏览器自检）→ deploy-core（更新源码、迁移/启动并检查内部健康）→ deploy-gateway（下载 Web artifact、校验/更新 nginx、原子切换静态目录、公网 HTTPS 检查）。PR 只运行 verify；只有 main 才可部署。改动服务器 IP 时同时更新 `.github/ssh_known_hosts` 和三个 deploy 脚本以及云防火墙。
+- **自动部署**：push 到 `main` 或手动运行 Actions workflow `CI and deploy`。流水线顺序固定为 verify（Node 24.22.3、安装、全量构建、全量 45 项测试（基线 24 + V1 14 + Web Console 7）、上传 Web artifact）→ deploy-exec（更新源码、构建并启动 MCP、真实浏览器自检）→ deploy-core（更新源码、迁移/启动并检查内部健康）→ deploy-gateway（下载 Web artifact、校验/更新 nginx、原子切换静态目录、公网 HTTPS 检查）。PR 只运行 verify；只有 main 才可部署。改动服务器 IP 时同时更新 `.github/ssh_known_hosts` 和三个 deploy 脚本以及云防火墙。
 - **V1 DSH 与生产**：核心 compose 新增 `DSH_MAIN_*` / `DSH_BOT_*` 默认值、`dsh-main-data` / `dsh-worker-data` 卷，`main-agent` 与 `worker` 的 `mem_limit` 提到 `1g`、`WORKER_PROCESS_CONCURRENCY` 默认 1；`MAIN_RUNTIME` 的代码/compose 默认值仍为 `api`。**2026-12-30 已显式启用**：核心机 `.env` 设 `MAIN_RUNTIME=dsh` 并配置真实 `DEEPSEEK_API_KEY`，完成首次 Actions 全链路部署与真实 Key 验收（详见 §0）。回退仍改回 `api` 并重建 main-agent；启用、验收、回退与清理见 [docs/BOT-PLATFORM-V1.md](docs/BOT-PLATFORM-V1.md) §6。核心镜像已在 agent-core 用 npmmirror 实测构建（约 3GB，含 DSH 原生依赖）；首次 Actions、MCP/Web 镜像重建与真实 Key 验收均已完成。
 
 ## 6. 开发注意事项（踩过的坑）
@@ -183,6 +189,9 @@ pnpm test
 - **云主机 NAT 与 Docker 发布**：腾讯云主机的公网 IP 不在本机网卡上，`ports: "${CORE_BIND_IP}:..."` 不能填公网 IP（会 bind 失败）；当前用 `0.0.0.0` 发布并靠云防火墙 + `DOCKER-USER` 限制。内网地址随实例可能变化（当前核心 `10.2.0.16`、执行 `10.2.4.9`），换实例/重建后要同步更新防火墙脚本与云规则。
 - **构建下载**：Docker Hub 在腾讯云直连超时，需配置 registry mirror；Playwright 的官方 CDN 与公共镜像可能在大文件中途 30 秒读超时，执行机上的 `/opt/agent-platform/playwright-mirror` 缓存与临时本地源是当前已验证的可靠重建方式（见部署手册）。Prisma 需要 `openssl`，核心 Dockerfile 已显式安装。
 - **Actions 约定**：`DEPLOY_SSH_PRIVATE_KEY` 是 CI 部署用的无口令 ed25519 私钥，CI 只把它用于 SSH 到三台服务器，不要把私钥写进仓库/日志/回复。同一密钥对同时作为仓库写权限 Deploy key 供工作区推送（本地副本在 `.tools/deploy-keys/`）；轮换时需同时更新 Actions Secret、GitHub Deploy key 和三台服务器的 `authorized_keys`。三个 job 的部署用户分别是 `root@47.95.141.249`、`ubuntu@82.157.201.240`、`ubuntu@82.157.56.196`。修改 `.github/workflows/ci-cd.yml` 或部署脚本后要观察一次真实 Actions 运行结果。Google/GitHub 等外部下载失败时优先检查 workflow 日志和服务器本地缓存，不要在 workflow 中回退成把服务器明文密码/长期 PAT 放进去。
+- **Web 双入口不可互跳**：`/` 对话端与 `/admin` Owner Console 共享登录/主题，但**不得新增任何对话↔管理端链接、按钮、`window.location` 跳转或跨端预填/草稿**；审批来源会话只显示文本，管理端只保留内部“查看工单/审批中心”跳转（仍在 `/admin`）。不要恢复“返回对话/去审批/查看来源对话/在对话中更正/打开对话”等文案或 `.c-admin-entry` 类入口。E2E 在每页断言无跨端 `<a>`/按钮与路径不变。
+- **管理端数据与时间边界**：`GET /api/admin/overview`、`GET /api/admin/bots`、`GET /api/audit` 均需登录；`/api/bots`、`/internal/bots` 仍只返回 enabled，`AdminService.listAll()` 才含停用。概览计数按 `userId`；“今日”按 Orchestrator 本地日界（核心 compose 默认 `TZ=Asia/Shanghai`，可用 `.env` 覆盖）；健康探测 1500ms 并行且不返回内部 URL/密钥。不要给管理端加真实密钥/策略写入口；设置页保持只读。
+- **Web 交互细节**：输入法组合期间（`isComposing`/`keyCode 229`）不得因 Escape/Enter 关闭弹窗、触发命令面板或提交；全局快捷键不得抢占输入框（`Ctrl/⌘ K` 例外）；破坏性确认/审批弹窗默认聚焦“取消”，且仅在工单 `pending` 时保持可操作；管理端切页重置滚动位置。失败审计可能用 `result.errorCode` 或 `worker.transition` 的 `payload.to=failed|timeout`，不要只判 `result.error`。修改 UI 后跑 `apps/web` tsc + Vite 构建与浏览器 E2E。
 - 仓库已初始化 Git 并关联 `origin`（`git@github.com:K1otoko/agent-platform.git`）；不要随意 `git reset` 或强推 `main`，它会直接触发三机部署。改动前确认当前工作目录是桌面副本还是工作区副本，改后必要时同步。
 
 ## 7. 完成标准
@@ -201,6 +210,6 @@ pnpm test
 
    涉及 DSH 时建议再跑可选的 `pnpm dsh:e2e`（Main）与 `DSH_E2E_DATABASE_URL=<回环测试库> pnpm dsh:bot-e2e`（Bot；仅回环测试库、不经过 BullMQ/真实执行机，不属于 `pnpm test`）；真实 Key/真实执行机验收为准，不把 fake 通过当作真实推理验收。
 
-4. 涉及 Web 时 `pnpm --filter @agent-platform/web build`（或直接 Vite 构建）。
+4. 涉及 Web 时 `pnpm --filter @agent-platform/web build`（或直接 Vite 构建）并跑浏览器 E2E（`pnpm e2e:web` 只读 smoke；本机一次性栈跑 `WEB_E2E_MODE=full`，生产只跑只读 smoke）；确认没有新增对话↔管理端跳转/入口，管理端改动需覆盖对应页面与失败路径。
 5. 涉及部署时先检查安全组/防火墙，不把 `/internal/*`、PostgreSQL、Redis、MCP 暴露给公网；不在回复/日志里打印真实密钥或密码。
 6. 完成后更新 `docs/MILESTONES.md` 的勾选项和本文件的状态描述（如果状态发生实质变化）；部署变化还要同步 `docs/DEPLOYMENT.md` 与 `README.md`，并清理验收测试数据和构建用临时源/防火墙临时规则。提交并在 `main` 上推送后，到 GitHub Actions 确认 CI/CD 运行成功。
