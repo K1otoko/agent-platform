@@ -342,7 +342,7 @@ V1 扩展：MCP `tools/list` 按 `allowedTools` 过滤 worker 能力令牌（被
 ### 13.5 主要代码与测试
 
 - 文件：`apps/main-agent/src/dsh-main.ts`、`main-tools-mcp.ts`、`apps/main-agent/dsh/main-restricted.yml`、`apps/worker/src/dsh-bot.ts`、`apps/worker/dsh/bot-restricted.yml`、`apps/orchestrator/src/{bot-service,keyed-mutex,worker-reaper}.ts`、`prisma/migrations/20261230000000_bot_registry/`、`scripts/dsh-e2e/`（`run.mjs`、`bot-run.mjs`）、`tests/bots.test.ts`、`mcp-server/src/server.ts`（`tools/list` 过滤）。
-- 测试：`pnpm build` 通过；6 个测试文件 **38/38 通过（基线 24 + 新增 14）**。`pnpm dsh:e2e`（Main）与 `pnpm dsh:bot-e2e`（Bot，需回环测试库 `DSH_E2E_DATABASE_URL`）为可选 fake-model 端到端，均已通过，不属于 `pnpm test`；另在 agent-core 用 npmmirror 构建的 Linux 镜像内跑通两者。**2026-12-30 生产真实 Key 验收通过**：DSH Main 对话（usage 2860/26）；`memory_write` + 跨会话召回（验收记忆已删除）；`dsh-researcher` 真实派发 run `wr_2g6drcewm1sbazf90i`（runtime dsh、succeeded、真实 example.com 只读浏览、usage 8933/454、审计含 `dsh.turn`）；`request_approval` 工单 `ap_l9zrz65u7jkb77tivs` 创建后由用户拒绝、未执行。验收后无残留 DSH 进程/run 目录，主服务内存 <130MiB。
+- 测试：`pnpm build` 通过；6 个测试文件 **38/38 通过（基线 24 + 新增 14）**。`pnpm dsh:e2e`（Main）与 `pnpm dsh:bot-e2e`（Bot，需回环测试库 `DSH_E2E_DATABASE_URL`）为可选 fake-model 端到端，均已通过，不属于 `pnpm test`；另在 agent-core 用 npmmirror 构建的 Linux 镜像内跑通两者。**2026-12-30 生产真实 Key 验收通过**：DSH Main 对话（usage 2860/26）；`memory_write` + 跨会话召回（验收记忆已删除）；`dsh-researcher` 真实派发 run `wr_2g6drcewm1sbazf90i`（runtime dsh、succeeded、真实 example.com 只读浏览、usage 8933/454、审计含 `dsh.turn`）；`request_approval` 工单 `ap_l9zrz65u7jkb77tivs` 创建后由验收脚本以管理员账号拒绝、未执行。验收后无残留 DSH 进程/run 目录，主服务内存 <130MiB。
 
 ### 13.6 V1 不含
 

@@ -140,7 +140,7 @@ DSH 是 v1 的 Agent Runtime 扩展：Main 仍是唯一长期记忆所有者与�
   - DSH Bot：`pnpm build` 后 `DSH_E2E_DATABASE_URL=postgresql://postgres@127.0.0.1:55432/agent_test pnpm dsh:bot-e2e`（仅回环测试库；脚本 `scripts/dsh-e2e/bot-run.mjs`）运行真实 `DshBotRuntime` + 真实 DSH SDK + 真实 worker 能力令牌 + 本地 `mcp-server` 执行 MCP + 假模型；模型仅见 `mcp__execution__file_read`/`file_write`，工具调用成功，成功/超时/取消终态与 per-run 目录清理均通过。
   - 两者都是可选联调脚本，**不属于 `pnpm test`**、不是 CI 阻塞步骤；不覆盖真实推理、真实执行机，DSH Bot 脚本也不经过 BullMQ。说明见 `scripts/dsh-e2e/` 与 [docs/BOT-PLATFORM-V1.md](docs/BOT-PLATFORM-V1.md) §5/§7。
 - **Linux/Docker 验证（已通过）**：在 agent-core 上用 `NPM_REGISTRY=https://registry.npmmirror.com` 构建核心镜像成功（约 3GB，Node v24.22.3，含 DSH 原生依赖）；镜像内 `--network none` 跑通 DSH Main fake-model E2E，使用临时回环 PostgreSQL 跑通 DSH Bot fake-model E2E（成功/超时/取消）。首次 GitHub Actions 全链路（含 MCP/Web 镜像重建）已于 2026-12-30 完成并上线。
-- **真实 Key 生产验收（2026-12-30 已通过）**：普通对话返回“DSH Main 真实模型验收通过。”（usage 2860/26）；`memory_write` 写入的验收记忆在新会话成功召回并已删除；`dsh-researcher` 真实派发（run `wr_2g6drcewm1sbazf90i`，runtime `dsh`）成功只读浏览 example.com（usage 8933/454，审计含 `dsh.turn`）；`request_approval` 工单 `ap_l9zrz65u7jkb77tivs`（`shell.exec`）创建后由用户拒绝，未执行。验收后无残留 DSH 子进程与 Bot run 目录，主服务内存均 <130MiB（主机约 1146/3718MiB）。
+- **真实 Key 生产验收（2026-12-30 已通过）**：普通对话返回“DSH Main 真实模型验收通过。”（usage 2860/26）；`memory_write` 写入的验收记忆在新会话成功召回并已删除；`dsh-researcher` 真实派发（run `wr_2g6drcewm1sbazf90i`，runtime `dsh`）成功只读浏览 example.com（usage 8933/454，审计含 `dsh.turn`）；`request_approval` 工单 `ap_l9zrz65u7jkb77tivs`（`shell.exec`）创建后由验收脚本以管理员账号拒绝，未执行。验收后无残留 DSH 子进程与 Bot run 目录，主服务内存均 <130MiB（主机约 1146/3718MiB）。
 
 ## Mock 演示
 

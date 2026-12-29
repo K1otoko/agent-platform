@@ -126,7 +126,7 @@
 - [x] 本地测试：新增 14 个用例（`tests/bots.test.ts` 13 + `tests/unit.test.ts` 1）（Bot 注册表/鉴权/校验、派发、inline 拒绝等）；全量 6 个测试文件 **38/38 通过（基线 24 + 新增 14）**；`pnpm build` 通过（全部 package/app + Web Vite）
 - [x] 真实 DeepSeek API Key 推理验收：DSH Main 普通对话与 usage（2860/26）；记忆写入 + 跨会话召回（验收记忆已删除）
 - [x] 真实执行机（`agent-exec`）DSH Bot 只读浏览器调研（执行 MCP 读取 example.com）与真实 BullMQ 队列全链路：run `wr_2g6drcewm1sbazf90i` succeeded（usage 8933/454，审计含 `dsh.turn`）；Main 经 `wait_bots` 汇总
-- [x] 审批闸门真实验收：`request_approval` 工单 `ap_l9zrz65u7jkb77tivs` 创建 pending 后由用户拒绝，`execution_result` 为空、未执行
+- [x] 审批闸门真实验收：`request_approval` 工单 `ap_l9zrz65u7jkb77tivs` 创建 pending 后由验收脚本以管理员账号拒绝，`execution_result` 为空、未执行
 - [x] Linux/Docker 核心镜像构建（agent-core，npmmirror，约 3GB，Node 24.22.3）与镜像内 fake-model 联调（DSH Main 用 `--network none`、DSH Bot 用临时回环 PostgreSQL；均通过）
 - [x] 首次 GitHub Actions 全链路（verify → deploy-exec → deploy-core → deploy-gateway）与 MCP/Web 镜像重建成功；生产三机健康、网关更新
 - [x] 生产显式启用 `MAIN_RUNTIME=dsh`；验收后进程/run 目录清理与内存观察（主服务各 <130MiB，主机 1146/3718MiB）

@@ -48,7 +48,7 @@
 - [x] Linux/Docker 核心镜像构建（agent-core，`NPM_REGISTRY=https://registry.npmmirror.com`，约 3GB，Node 24.22.3）与镜像内 fake-model 联调（Main `--network none`、Bot 临时回环 PostgreSQL；均通过）
 - [x] 真实 DeepSeek API Key 推理（Main 对话 usage 2860/26；Bot run succeeded/usage 8933/454）；记忆写入 + 跨会话召回（验收记忆已删除）
 - [x] 真实执行机（`agent-exec`）MCP 与真实 BullMQ 队列全链路：`dsh-researcher` 只读浏览 example.com，run `wr_2g6drcewm1sbazf90i` succeeded，Main 经 `wait_bots` 汇总
-- [x] 审批闸门：`request_approval` 工单 `ap_l9zrz65u7jkb77tivs` 创建 pending 后由用户拒绝，`execution_result` 为空、未执行
+- [x] 审批闸门：`request_approval` 工单 `ap_l9zrz65u7jkb77tivs` 创建 pending 后由验收脚本以管理员账号拒绝，`execution_result` 为空、未执行
 - [x] 首次 GitHub Actions 全链路与 MCP/Web 镜像重建（执行机 MCP Node 24.22.3、核心镜像 3GB、网关更新）；验收后内存观察（主服务 <130MiB，主机 1146/3718MiB）
 - [x] 生产显式启用 `MAIN_RUNTIME=dsh`
 - [ ] 高并发/长时间稳定性压测、真实 Key 失败/超时/取消边界演练、回退演练（改回 `api`）尚未实际执行
