@@ -20,6 +20,8 @@
   <https://github.com/K1otoko/agent-platform/actions>。
 - Git 工作副本目前在 workspace 的 `agent-platform` 目录；桌面 `agent-platform` 是不含
   `.git` 的交付镜像（Windows 拒绝 `git.exe` 写入桌面目录下的 `.git` 锁文件）。
+- 工作区仓库已配置仓库级 `core.sshCommand`，使用 `.tools/deploy-keys/` 中的密钥和
+  `.tools/github_known_hosts`，可直接 `git push`。
 - Workflow 在 `.github/workflows/ci-cd.yml`。push 到 `main` 或手动运行
   `CI and deploy` 会触发流水线；Pull Request 只执行 `verify`，不持有部署密钥。
   流水线顺序：
@@ -30,10 +32,13 @@
      Orchestrator 内部 db/memory/mcp/redis 探针。
   4. `deploy-gateway`：上传 Web artifact，校验并安装 nginx 站点配置（失败自动回滚配置），
      切换静态根目录并 reload，最后从 GitHub runner 验证公网 HTTPS。
-- GitHub Actions 唯一必需的 Secret：`DEPLOY_SSH_PRIVATE_KEY`。这是专用于 CI 的无口令
-  ed25519 私钥，只存 GitHub Actions Secret；对应公钥已加入三台服务器的
-  `authorized_keys`。仓库提交的 `.github/ssh_known_hosts` 固定了三台服务器的 SSH 主机公钥
-  （非机密）；如果重装系统或更换实例，必须同时更新该文件、云防火墙白名单和部署脚本中的地址。
+- GitHub Actions 唯一必需的 Secret：`DEPLOY_SSH_PRIVATE_KEY`，无口令 ed25519 私钥。CI 只把它
+  用于 SSH 到三台服务器；对应公钥已加入三台服务器的 `authorized_keys`。同一密钥对同时以
+  允许写权限的仓库 Deploy key（`agent-platform GitHub Actions deploy`）注册，供工作区本地
+  `git push` 使用；本地私钥在 `.tools/deploy-keys/`（仓库外、不提交）。轮换时需同时更新
+  Actions Secret、GitHub Deploy key 和三台服务器的 `authorized_keys`。仓库提交的
+  `.github/ssh_known_hosts` 固定了三台服务器的 SSH 主机公钥（非机密）；如果重装系统或更换
+  实例，必须同时更新该文件、云防火墙白名单和部署脚本中的地址。
 - 服务器前置条件：核心机/执行机已有 `/opt/agent-platform/.env`（600），网关已有
   Let's Encrypt 证书和 nginx。流水线只更新源码、镜像、站点文件和静态 Web，不会创建云资源、
   修改云安全组或服务器 `.env`。首次空白服务器初始化仍需按本文后续章节手工完成。

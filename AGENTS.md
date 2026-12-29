@@ -9,7 +9,7 @@
 - 代码、测试、文档已复制到桌面 `C:\Users\73689\Desktop\agent-platform`，工作区 `C:\Users\73689\Documents\deepseek-harness\default-workspace\agent-platform` 保留开发副本。**改代码时确认当前在改哪一份，并同步另一份。Git 仓库目前在工作区副本，桌面交付副本因 Windows 拒绝 `git.exe` 写入 `.git` 锁文件而不含 `.git`；提交前把桌面副本的改动同步到工作区。**
 - 本地 Mock 模式已跑通；**24 个测试在真实 PostgreSQL 16.16 上全部通过**；所有 package/app 的 TypeScript 构建和 Web Vite 构建通过。
 - **生产三机已部署并验收（2026-12-29）**：<https://xpeach.top>，当前为 mock provider；入口、拓扑、防火墙、账号凭据位置、运维命令和验收记录见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。
-- **GitHub 私有仓库与 CI/CD 已建立**：<https://github.com/K1otoko/agent-platform>，`main` 分支推送触发 `.github/workflows/ci-cd.yml`（校验通过后执行机 → 核心机 → 网关）。Actions 唯一 Secret 为 `DEPLOY_SSH_PRIVATE_KEY`，只用于 SSH 到三台服务器；PR 不部署。
+- **GitHub 私有仓库与 CI/CD 已建立**：<https://github.com/K1otoko/agent-platform>，`main` 分支推送触发 `.github/workflows/ci-cd.yml`（校验通过后执行机 → 核心机 → 网关）。Actions 唯一 Secret 为 `DEPLOY_SSH_PRIVATE_KEY`，CI 中只用于 SSH 到三台服务器；同一密钥对也注册为写权限 Deploy key 供工作区推送。PR 不部署。
 
 ## 1. 不可违反的设计约束
 
@@ -89,7 +89,7 @@ $pnpm = 'C:\Users\73689\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\pnpm\
 & $node $pnpm build          # 若 pnpm 子进程被沙箱限制，改用下面的直接 tsc 方式
 ```
 
-Git 使用便携版 `C:\Users\73689\Documents\deepseek-harness\default-workspace\.tools\git\cmd\git.exe`；仓库的用户名/邮箱已配置为 `Kotoko` / `151961235+K1otoko@users.noreply.github.com`。不要把这个 `.tools` 目录提交进仓库。
+Git 使用便携版 `C:\Users\73689\Documents\deepseek-harness\default-workspace\.tools\git\cmd\git.exe`；仓库的用户名/邮箱已配置为 `Kotoko` / `151961235+K1otoko@users.noreply.github.com`。工作区仓库已配置仓库级 `core.sshCommand`，使用 `.tools/deploy-keys/agent-platform-github-actions` 和 `.tools/github_known_hosts`，可直接 `git push`。该私钥与 Actions Secret 是同一把（仓库写权限 Deploy key + 服务器 SSH），不要提交或外传 `.tools`。
 
 常规环境直接：
 
@@ -152,8 +152,8 @@ pnpm test
 - **pnpm 11 构建配置**：`pnpm-workspace.yaml` 必须使用 `allowBuilds` 映射（旧的 `onlyBuiltDependencies` 在 pnpm 11 被忽略）；Linux Docker 额外需要 `'@embedded-postgres/linux-x64': true`，否则 `pnpm install --frozen-lockfile` 报 `ERR_PNPM_IGNORED_BUILDS`。Dockerfile 显式传 `--registry`，不要只依赖大写 npm 环境变量。
 - **云主机 NAT 与 Docker 发布**：腾讯云主机的公网 IP 不在本机网卡上，`ports: "${CORE_BIND_IP}:..."` 不能填公网 IP（会 bind 失败）；当前用 `0.0.0.0` 发布并靠云防火墙 + `DOCKER-USER` 限制。内网地址随实例可能变化（当前核心 `10.2.0.16`、执行 `10.2.4.9`），换实例/重建后要同步更新防火墙脚本与云规则。
 - **构建下载**：Docker Hub 在腾讯云直连超时，需配置 registry mirror；Playwright 的官方 CDN 与公共镜像可能在大文件中途 30 秒读超时，执行机上的 `/opt/agent-platform/playwright-mirror` 缓存与临时本地源是当前已验证的可靠重建方式（见部署手册）。Prisma 需要 `openssl`，核心 Dockerfile 已显式安装。
-- **Actions 约定**：`DEPLOY_SSH_PRIVATE_KEY` 是仅用于 CI 的专用部署密钥，私钥只存 GitHub Actions Secret，不要写进仓库/日志/回复；三个 job 的部署用户分别是 `root@47.95.141.249`、`ubuntu@82.157.201.240`、`ubuntu@82.157.56.196`。修改 `.github/workflows/ci-cd.yml` 或部署脚本后要观察一次真实 Actions 运行结果。Google/GitHub 等外部下载失败时优先检查 workflow 日志和服务器本地缓存，不要在 workflow 中回退成把服务器明文密码/长期 PAT 放进去。
-- 没有 Git 历史/仓库；不要随意 `git reset`（本机甚至没有 git）。改动前确认当前工作目录是桌面副本还是工作区副本，改后必要时同步。
+- **Actions 约定**：`DEPLOY_SSH_PRIVATE_KEY` 是 CI 部署用的无口令 ed25519 私钥，CI 只把它用于 SSH 到三台服务器，不要把私钥写进仓库/日志/回复。同一密钥对同时作为仓库写权限 Deploy key 供工作区推送（本地副本在 `.tools/deploy-keys/`）；轮换时需同时更新 Actions Secret、GitHub Deploy key 和三台服务器的 `authorized_keys`。三个 job 的部署用户分别是 `root@47.95.141.249`、`ubuntu@82.157.201.240`、`ubuntu@82.157.56.196`。修改 `.github/workflows/ci-cd.yml` 或部署脚本后要观察一次真实 Actions 运行结果。Google/GitHub 等外部下载失败时优先检查 workflow 日志和服务器本地缓存，不要在 workflow 中回退成把服务器明文密码/长期 PAT 放进去。
+- 仓库已初始化 Git 并关联 `origin`（`git@github.com:K1otoko/agent-platform.git`）；不要随意 `git reset` 或强推 `main`，它会直接触发三机部署。改动前确认当前工作目录是桌面副本还是工作区副本，改后必要时同步。
 
 ## 7. 完成标准
 

@@ -22,9 +22,9 @@
 - Workflow：`.github/workflows/ci-cd.yml`，支持 `main` 推送和手动 `workflow_dispatch`。
 - `verify`：Node 24 + pnpm 11，执行 `pnpm install --frozen-lockfile`、`pnpm build`、`pnpm test`，并上传 Web 构建产物。
 - 部署按 `deploy-exec` → `deploy-core` → `deploy-gateway` 顺序执行，任何一步失败会阻断后续步骤；部署完成后校验 MCP 真实浏览器、Orchestrator 内部健康和公网 HTTPS。
-- 仓库 Secrets 只需一个：`DEPLOY_SSH_PRIVATE_KEY`（仅用于 SSH 到三台服务器的专用 ed25519 私钥）。公钥已加入三台服务器的 `authorized_keys`；主机公钥固定在 `.github/ssh_known_hosts`。
+- 仓库 Secrets 只需一个：`DEPLOY_SSH_PRIVATE_KEY`（无口令 ed25519 私钥）。CI 只把它用于 SSH 到三台服务器；对应公钥已加入三台服务器的 `authorized_keys`。同一密钥对也以允许写权限的仓库 Deploy key 注册，供工作区本地 `git push`；本地私钥位于仓库外的 `.tools/deploy-keys/`，不提交。主机公钥固定在 `.github/ssh_known_hosts`。
 - 部署脚本在 `.github/scripts/`。它们使用 `git archive` 同步仓库文件，不覆盖服务器 `.env`；执行机重建时会自动复用本地 Playwright 缓存。当前生产远端仍是独立 IP 白名单 + `DOCKER-USER`，不要把数据库/Redis/MCP 端口对外开放。
-- 私有仓库的 Git 工作副本目前位于工作区 `C:\Users\73689\Documents\deepseek-harness\default-workspace\agent-platform`；开发改动需要同步到桌面交付副本。
+- 私有仓库的 Git 工作副本位于工作区 `C:\Users\73689\Documents\deepseek-harness\default-workspace\agent-platform`，已配置仓库级 `core.sshCommand`，可直接 `git push`；开发改动需要同步到桌面交付副本。
 
 ## 环境要求
 
