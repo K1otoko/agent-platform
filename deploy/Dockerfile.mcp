@@ -1,0 +1,24 @@
+FROM node:22-bookworm-slim
+
+ENV PNPM_HOME=/pnpm
+ENV PATH=$PNPM_HOME:$PATH
+ARG NPM_REGISTRY=https://registry.npmjs.org
+ENV NPM_CONFIG_REGISTRY=$NPM_REGISTRY
+RUN npm install -g pnpm@11.28.5 --registry="$NPM_REGISTRY"
+
+WORKDIR /app
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json turbo.json ./
+COPY packages ./packages
+COPY apps ./apps
+COPY mcp-server ./mcp-server
+
+RUN pnpm install --frozen-lockfile --registry="$NPM_REGISTRY"
+RUN pnpm --filter @agent-platform/mcp-server... build
+ARG PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.playwright.dev
+ENV PLAYWRIGHT_DOWNLOAD_HOST=$PLAYWRIGHT_DOWNLOAD_HOST
+RUN pnpm --filter @agent-platform/mcp-server exec playwright install --with-deps chromium
+
+ENV WORK_DIR=/data/work
+ENV BROWSER_PROFILE_DIR=/data/chrome-profile
+EXPOSE 8080
+CMD ["node", "mcp-server/dist/index.js"]

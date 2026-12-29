@@ -1,0 +1,195 @@
+name: agent-platform
+
+# Provider settings shared by Main Agent, Orchestrator (summarizer) and Worker.
+# Secrets are passed explicitly per service so a Worker never receives memory/JWT/admin credentials.
+x-provider-env: &provider-env
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  MAIN_PROVIDER: ${MAIN_PROVIDER:-mock}
+  MAIN_MODEL: ${MAIN_MODEL:-main}
+  WORKER_MODEL: ${WORKER_MODEL:-mock:worker}
+  SUMMARIZER_MODEL: ${SUMMARIZER_MODEL:-}
+  MAIN_MAX_TOOL_ROUNDS: ${MAIN_MAX_TOOL_ROUNDS:-8}
+  MAIN_WORKER_WAIT_MS: ${MAIN_WORKER_WAIT_MS:-190000}
+  WORKER_MAX_TOOL_ROUNDS: ${WORKER_MAX_TOOL_ROUNDS:-4}
+  WORKER_MAX_OUTPUT_TOKENS: ${WORKER_MAX_OUTPUT_TOKENS:-8000}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  ANTHROPIC_BASE_URL: ${ANTHROPIC_BASE_URL:-}
+  DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+  DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-}
+
+x-db-env: &db-env
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: agent
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d agent"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    mem_limit: 768m
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    mem_limit: 256m
+
+  migrate:
+    image: agent-platform:local
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/agent
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    command: ["pnpm", "db:deploy"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  memory-service:
+    image: agent-platform:local
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    command: ["node", "apps/memory-service/dist/server.js"]
+    environment:
+      PORT: 3001
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/agent
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:?INTERNAL_TOKEN is required}
+      MEMORY_WRITE_TOKEN: ${MEMORY_WRITE_TOKEN:?MEMORY_WRITE_TOKEN is required}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3001/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    mem_limit: 384m
+
+  main-agent:
+    image: agent-platform:local
+    command: ["node", "apps/main-agent/dist/server.js"]
+    environment:
+      <<: *provider-env
+      PORT: 3002
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:?INTERNAL_TOKEN is required}
+      MEMORY_WRITE_TOKEN: ${MEMORY_WRITE_TOKEN:?MEMORY_WRITE_TOKEN is required}
+      MEMORY_SERVICE_URL: http://memory-service:3001
+      ORCHESTRATOR_URL: http://orchestrator:3000
+    depends_on:
+      memory-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3002/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    mem_limit: 384m
+
+  orchestrator:
+    image: agent-platform:local
+    command: ["node", "apps/orchestrator/dist/server.js"]
+    environment:
+      <<: *provider-env
+      PORT: 3000
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/agent
+      REDIS_URL: redis://redis:6379
+      QUEUE_DRIVER: bullmq
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:?INTERNAL_TOKEN is required}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      ADMIN_USER_ID: ${ADMIN_USER_ID:-owner}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ADMIN_PASSWORD_HASH: ${ADMIN_PASSWORD_HASH:-}
+      MAIN_AGENT_URL: http://main-agent:3002
+      MEMORY_SERVICE_URL: http://memory-service:3001
+      MCP_URL: ${MCP_URL:-http://mcp-server:8080/mcp}
+      MCP_CAPABILITY_SECRET: ${MCP_CAPABILITY_SECRET:?MCP_CAPABILITY_SECRET is required}
+      APPROVAL_VERIFY_TOKEN: ${APPROVAL_VERIFY_TOKEN:?APPROVAL_VERIFY_TOKEN is required}
+      WORKER_MAX_CONCURRENT: ${WORKER_MAX_CONCURRENT:-6}
+      WORKER_MAX_DEPTH: ${WORKER_MAX_DEPTH:-2}
+      WORKER_DEFAULT_TIMEOUT_MS: ${WORKER_DEFAULT_TIMEOUT_MS:-180000}
+      APPROVAL_TTL_MIN: ${APPROVAL_TTL_MIN:-30}
+      APPROVAL_MAX_PENDING: ${APPROVAL_MAX_PENDING:-3}
+      SUMMARY_MESSAGE_THRESHOLD: ${SUMMARY_MESSAGE_THRESHOLD:-40}
+      SUMMARY_TOKEN_THRESHOLD: ${SUMMARY_TOKEN_THRESHOLD:-12000}
+      SUMMARY_BATCH_SIZE: ${SUMMARY_BATCH_SIZE:-20}
+      EVENT_TTL_MS: ${EVENT_TTL_MS:-600000}
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      memory-service:
+        condition: service_healthy
+      main-agent:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    mem_limit: 512m
+
+  worker:
+    image: agent-platform:local
+    command: ["node", "apps/worker/dist/main.js"]
+    environment:
+      <<: *provider-env
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/agent
+      REDIS_URL: redis://redis:6379
+      WORKER_PROCESS_CONCURRENCY: ${WORKER_PROCESS_CONCURRENCY:-2}
+      MCP_URL: ${MCP_URL:-http://mcp-server:8080/mcp}
+      MCP_CAPABILITY_SECRET: ${MCP_CAPABILITY_SECRET:?MCP_CAPABILITY_SECRET is required}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    mem_limit: 384m
+
+  web:
+    image: agent-platform-web:local
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.web
+    ports:
+      - "127.0.0.1:8088:80"
+    depends_on:
+      orchestrator:
+        condition: service_healthy
+    restart: unless-stopped
+    mem_limit: 128m
+
+volumes:
+  postgres-data:
+  redis-data:

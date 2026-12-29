@@ -1,0 +1,13 @@
+[Unit]
+Description=Restrict published agent-platform port (%i) to allowlisted peers
+After=docker.service network-online.target
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/agent-platform-docker-firewall %i
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,22 @@
+{
+  "name": "@agent-platform/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/main.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dev": "tsx watch --env-file-if-exists=../../.env src/main.ts",
+    "start": "node --env-file-if-exists=../../.env dist/main.js"
+  },
+  "dependencies": {
+    "@agent-platform/db": "workspace:*",
+    "@agent-platform/llm": "workspace:*",
+    "@agent-platform/shared": "workspace:*",
+    "@agent-platform/worker-runtime": "workspace:*",
+    "bullmq": "6.9.6",
+    "ioredis": "6.2.0",
+    "pino": "10.4.0"
+  }
+}

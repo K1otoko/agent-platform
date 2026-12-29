@@ -1,0 +1,26 @@
+{
+  "name": "@agent-platform/worker-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@agent-platform/db": "workspace:*",
+    "@agent-platform/llm": "workspace:*",
+    "@agent-platform/mcp-client": "workspace:*",
+    "@agent-platform/shared": "workspace:*",
+    "p-timeout": "8.1.0",
+    "pino": "10.4.0"
+  }
+}

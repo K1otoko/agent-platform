@@ -1,0 +1,291 @@
+# 个人 Agent 平台 · 开发规格说明书 v1.1
+
+> 本版由桌面上原始 v1.0 规格与评审意见修订而来，作为本仓库的实现基线。
+> 核心定位不变：**一个 Main Agent 代表“用户本人” + 若干一次性 Worker + 一台共享执行电脑**。
+> 与 v1.0 的差异及理由见 `docs/DECISIONS.md`，实施顺序见 `docs/MILESTONES.md`。
+
+## 0. v1.1 关键修订
+
+1. 高危动作只允许 **Main 发起申请**，由 Orchestrator 管工单，用户批准后由 Orchestrator 调度 MCP 执行；Worker 不执行高危动作，也不等待审批。
+2. 审批与具体 `tool + 规范化 args` 的 SHA-256 绑定；MCP 执行前调用 Orchestrator 校验接口，校验成功的同一条条件更新把工单原子置为 `consumed`，一单只能用一次。
+3. 审批增加 `queued` 状态：每用户最多 3 个 `pending`，超出排队，名额释放后自动激活；到期未决定自动过期。
+4. 风险不再按“看起来安全”的工具名粗略划分：点击、填表、表单提交、文件删除、shell 均属高危，只能走审批执行通道；Worker 仅可被授予低风险读工具和 WORK_DIR 内写文件的 `file_write`。
+5. 服务凭证拆分，不再用可伪造的 `X-Actor: main`。只有 Main 持有 `MEMORY_WRITE_TOKEN`；Worker 没有 Memory 凭证。
+6. 记忆写入改为真正的工具调用 `memory_write`；取消文本 `MEMORY_WRITE` 块。
+7. 流式契约统一为“异步创建一轮 + 按 traceId 订阅 SSE”，支持 `Last-Event-ID` 重放，事件类型为 `delta/status/approval/error/done`。
+8. Worker 是“单任务内的有限工具循环”，默认最多 4 轮；补齐 `userId/conversationId/depth` 等运行字段和独立 Worker 进程。
+9. `user_project.status` 为独立列；历史变更为独立 `project_history` 表。
+10. v1.1 不启用 CLI Agent Worker，也不提供 DSH provider；只有 API provider 与 mock provider。CLI Agent 的沙箱方案落地前不开放。
+
+## 1. 四条原则（修订后）
+
+| # | 原则 | 具体含义 |
+|---|---|---|
+| P1 | **记忆只有一个所有者** | 只有 Main（持有独立写 token 的组件）能写 `user_fact` / `user_project`。Worker 拿到的只是 Main 打包的 task/context，没有任何 Memory 凭证。Web 记忆管理页的写操作经 Main 代理。 |
+| P2 | **Worker 是一次性耗材** | Worker 没有独立身份、对话历史、长期记忆和人格。任务终态或超时后销毁其上下文、Provider 会话与浏览器页面归属；数据库只留审计字段。共享 profile 的登录态属于执行机，不属于 Worker。 |
+| P3 | **中心化协作** | Worker 之间禁止直接通信。v1.1 只允许 Main 创建 Worker，Worker 不能自派生；`parentRunId` 仅保留给 Main 做受控分组。A 的产出交给 B 必须经 Main。 |
+| P4 | **高风险动作只有一个闸门** | 外部副作用写操作（提交、发布、评论、下单、删除等）、点击/填表（可能触发前端副作用）和 shell 执行，必须由 Main `request_approval`，用户批准后执行。MCP 对每次高危调用验证一次性审批凭证。 |
+
+## 2. 架构
+
+```
+Web(React) / 微信适配器
+        │  POST /api/messages → { traceId, streamUrl }
+        ▼
+Orchestrator（Express）
+  ├─ TurnEventBus：事件重放、心跳、SSE
+  ├─ ConversationService：消息、摘要滚动
+  ├─ WorkerService：状态机、并发/深度限制、队列
+  ├─ ApprovalService：排队、过期、绑定、原子消费、调度执行
+  └─ 其余为纯胶水，不做 AI 推理
+        │                         │
+        ▼                         ▼
+  Main Agent（/invoke）      Worker Pool
+  工具循环、记忆/Worker/审批     apps/worker 或 inline 驱动
+        │                         │
+        └──────────┬──────────────┘
+                   ▼
+        Memory Service（独立 HTTP）
+        PostgreSQL 16 + Redis 7/BullMQ（生产）
+                   │
+                   ▼  MCP Streamable HTTP
+        Shared MCP Server（执行机）
+        Playwright 持久 profile / 文件 / 白名单 shell
+```
+
+请求流程：
+
+1. `POST /api/messages` 落库用户消息并立即返回 `traceId + streamUrl`，后台开始执行一轮。
+2. Orchestrator 按用户最新输入从 Memory 取最多 8 条有效事实（无命中时回退到最高优先级事实）和 active 项目；带摘要调用 Main `/invoke`。
+3. Main 以工具循环调用 `memory_write` / `create_worker` / `wait_workers` / `request_approval`，文本 delta 与审批事件流回 Orchestrator。
+4. Orchestrator 把 Main 事件转发到 SSE；结束时落库 assistant 消息并发布 `done`；必要时滚动摘要。
+5. 用户在前端/接口对审批单做决定；批准后 Orchestrator 以 executor 令牌调用 MCP，MCP 回连 Orchestrator 原子消费工单后执行。
+
+## 3. 技术基线（锁版本）
+
+| 层 | 选型 |
+|---|---|
+| 语言/运行时 | TypeScript 5.9.3 strict；Node.js ≥22.12（本机验证 24.22.3） |
+| 包管理/monorepo | pnpm 11 + workspace；Turborepo |
+| HTTP/校验 | Express 5.3.0、Zod 4.6.7 |
+| 数据库/ORM | PostgreSQL 16、Prisma 7.10.1（ESM + `@prisma/adapter-pg`） |
+| 队列 | Redis 7 + BullMQ 6.9.6（生产）；inline 驱动（本地/测试，无 Redis） |
+| LLM | Vercel AI SDK 6.0.355（`ai`），OpenAI/Anthropic/DeepSeek provider；无密钥时 mock |
+| MCP | `@modelcontextprotocol/sdk` 1.32.3，Streamable HTTP，无状态服务端 |
+| 子进程 | execa 10.2.1（shell 工具，不经过 shell） |
+| 日志 | pino 10 |
+| 测试 | Vitest 5.1.2 + 真实 PostgreSQL 16（embedded-postgres 可选自动启动） |
+| 前端 | React 19、Vite 8、Arco Design、TanStack Query |
+| 浏览器 | Playwright 1.66（真实浏览器需单独安装 Chromium；测试用可注入驱动） |
+
+不引入 LangChain/LlamaIndex、Kubernetes、Wechaty、向量库、多租户。v1.1 不启用 DSH/CLI Worker。
+
+## 4. 仓库结构（实现）
+
+```
+agent-platform/
+├─ apps/
+│  ├─ orchestrator/    # 3000：公开 API + 内部 API + SSE
+│  ├─ main-agent/      # 3002：/invoke、主工具循环、Memory 写入代理
+│  ├─ memory-service/  # 3001：facts/projects
+│  ├─ worker/          # BullMQ 消费进程
+│  └─ web/             # React 19 + Vite，聊天/审批/记忆/审计
+├─ packages/
+│  ├─ shared/          # 协议、Zod、错误码、鉴权、风险矩阵
+│  ├─ db/              # Prisma 生成客户端、appendAudit
+│  ├─ llm/             # LlmProvider、AI SDK 适配、Mock/Scripted
+│  ├─ memory-client/   # Memory HTTP SDK
+│  ├─ mcp-client/      # MCP Streamable HTTP 客户端
+│  └─ worker-runtime/  # 一次性 Worker 执行器
+├─ mcp-server/         # 执行机：工具、Playwright、文件/白名单 shell
+├─ prisma/             # schema.prisma、migrations、sql
+├─ deploy/             # Dockerfile*、compose、nginx
+├─ tests/              # 集成/单测
+├─ scripts/            # 密码哈希、测试库初始化
+└─ docs/
+```
+
+## 5. 数据模型
+
+Prisma schema 位于 `prisma/schema.prisma`；初始迁移 `prisma/migrations/20261229000000_init/migration.sql`，包含 `pg_trgm` 扩展、GIN 索引、全部表/枚举/索引。
+
+- `user_fact`：id、userId、topic、content、source(manual/auto/import)、priority 1–10、validUntil、时间戳。主题：`preference/travel/shopping/rule/risk_policy/profile`。
+- `user_project`：id、userId、title、goal、status(active/paused/archived/finished)、payload JSONB（含 constraints）、时间戳。
+- `project_history`：id、projectId、at、changed JSONB、reason。只追加；不再把 history 塞进 payload。
+- `conversation`：id、userId、channel(web/wechat)、mainProvider、title、时间戳。
+- `message`：id、conversationId、role、content、meta JSONB（traceId、usage、tokens、error 等）、createdAt。
+- `conversation_summary`：id、conversationId、rangeStart/rangeEnd（message id 区间）、summary、createdAt。原始消息保留。
+- `worker_run`：id(`wr_`)、userId、conversationId、parentRunId、depth、task、context、model、allowedTools JSONB、status、input/output、errorCode/errorMessage、timeoutMs、traceId、时间戳。
+- `approval`：id(`ap_`)、userId、conversationId、actor、actionType、tool、args、argsHash、summary、targetUrl、screenshotUrl、riskLevel、status(queued/pending/approved/rejected/expired/consumed)、traceId、executionResult、lastError、decidedBy/decidedAt、expiresAt、consumedAt、时间戳。
+- `audit_log`：id、actor、action、target、payload、result、durationMs、traceId、createdAt。只追加，不提供更新接口。
+
+## 6. 鉴权
+
+| 凭证 | 头 | 谁能持有 |
+|---|---|---|
+| 用户 JWT（HS256，`JWT_SECRET`） | `Authorization: Bearer` | Web 浏览器；短期/7 天可调 |
+| `INTERNAL_TOKEN` | `X-Internal-Token` | Main ↔ Orchestrator、Orchestrator/Main → Memory 读、管理接口 |
+| `MEMORY_WRITE_TOKEN` | `X-Main-Token` | 仅 Main 组件与 Memory Service 校验方 |
+| `APPROVAL_VERIFY_TOKEN` | `X-Approval-Verify-Token` | 仅 Orchestrator 与 MCP Server |
+| MCP Worker 能力 JWT | `Authorization: Bearer` | WorkerRuntime 为该 runId 临时签发，仅含 allowedTools + 过期时间 |
+| MCP Executor 能力 JWT | `Authorization: Bearer` + `X-Approval-Id` | Orchestrator 为一次已批准执行签发 |
+
+`MCP_CAPABILITY_SECRET` 只用于签发/验证两类 MCP 能力令牌，不用于用户登录。密码可用 `ADMIN_PASSWORD` 或 `ADMIN_PASSWORD_HASH`（`scrypt$salt$hash$`，由 `node scripts/hash-password.mjs '<password>'` 生成）；生产必须改掉 `.env.example` 的所有默认值。
+
+## 7. 服务契约
+
+### 7.1 公开 API（用户 JWT，除登录外）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/auth/login` | `{userId,password}` → `{token,userId}` |
+| GET | `/api/conversations` | 会话列表 |
+| POST | `/api/conversations` | 创建会话（可带 title/channel） |
+| GET | `/api/conversations/:id/messages` | 消息列表 |
+| POST | `/api/messages` | `{userId?,conversationId,channel?,content,attachments?,target?}`；返回 `{traceId,streamUrl}` |
+| GET | `/api/stream/:traceId` | SSE；`Last-Event-ID` 或 `?after=` 重放；也接受内部 token 供适配器使用 |
+| GET | `/api/approvals` | 审批列表，可 `?status=`；会先处理过期/排队 |
+| GET | `/api/approvals/:id` | 审批详情 |
+| POST | `/api/approvals/:id/decide` | `{decision:"approve"|"reject"}`；仅本人；approve 会同步触发执行并返回最新工单 |
+| GET | `/api/memory/facts` | 记忆列表/召回（读） |
+| POST/PATCH/DELETE | `/api/memory/facts`、`/api/memory/facts/:id` | 经 Main 代理写 Memory（P1） |
+| GET/POST/PATCH | `/api/memory/projects`、`/api/memory/projects/:id` | 项目列表/创建/更新；写经 Main |
+| POST | `/api/memory/projects/:id/history` | 追加历史；写经 Main |
+| GET | `/api/audit/:traceId` | 按 traceId 返回审计（最多 500 条） |
+
+`/internal/*` 不暴露给浏览器；浏览器审批必须走 `/api/approvals/*`。错误统一 `{ error: { code, message, details? } }`。
+
+### 7.2 SSE 事件
+
+`delta {text}`、`status {stage: thinking|worker|approval}`、`approval {approvalId,summary,actionType,status}`、`error {code,message}`、`done {messageId?,usage:{input,output}}`。
+
+- 创建 trace 后缓存事件；`GET /api/stream/:traceId` 先重放 `seq > after` 的事件，再推实时。
+- `done`/`error` 为终态，SSE 在发送终态后关闭；客户端重连带 `Last-Event-ID`。
+- 每 15 秒发 `: heartbeat`；trace 保留由 `EVENT_TTL_MS` 控制（进程重启后内存事件不保留，v1.1 接受该限制）。
+
+### 7.3 Orchestrator 内部 API
+
+除特别说明外需要 `X-Internal-Token`：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/internal/turn` | 内部入口创建一轮，返回 traceId/streamUrl |
+| POST/GET | `/internal/workers`、`/internal/workers/:id` | 创建/查询 Worker，返回 DTO |
+| POST | `/internal/workers/:id/cancel` | 取消；pending/running → cancelled |
+| POST | `/internal/approvals` | Main 创建审批工单（只允许 Main 调用；actor 固定 main） |
+| POST | `/internal/approvals/:id/decide` | 内部决定（测试/管理） |
+| POST | `/internal/approvals/:id/execute` | 对 approved 工单重试调度执行 |
+| POST | `/internal/approvals/:id/verify` | 需要 `X-Approval-Verify-Token`，供 MCP 校验并原子消费；不匹配/已用/未批准返回 428 `APPROVAL_REQUIRED`，过期返回 410 |
+| GET | `/internal/health` | DB/Redis/MCP/Memory 探测，不健康只报告不崩溃 |
+
+### 7.4 Memory Service（3001）
+
+数据路由需 `X-Internal-Token`；所有写路由额外需要 `X-Main-Token`。
+
+| 方法 | 路径 |
+|---|---|
+| GET/POST | `/facts` |
+| PATCH/DELETE | `/facts/:id` |
+| GET/POST | `/projects` |
+| PATCH | `/projects/:id` |
+| POST | `/projects/:id/history` |
+| GET | `/health`（公开，只探测服务） |
+
+召回（`GET /facts?userId=&topic=&q=&limit=`）：
+1. 过滤 `validUntil IS NULL OR validUntil > now()`；`topic` 作为精确过滤。
+2. Node 侧 `Intl.Segmenter('zh', word)` 提取关键词，`pg_trgm` similarity + 关键词 ILIKE OR；要求相似度 > 0.05 或关键词命中。
+3. 排序 `similarity * 0.7 + (priority/10) * 0.3`，同分按 priority、id 倒序；默认取前 8 条（无 `q` 时按 priority 取最多 50 条）。
+4. Orchestrator 召回为空且为泛问题（如“我有什么偏好”）时，回退取该用户最高优先级有效事实（最多 8 条），避免空上下文。
+
+### 7.5 Main Agent（3002）
+
+`POST /invoke`（`X-Internal-Token`）：
+
+```json
+{
+  "userId": "string",
+  "conversationId": "string",
+  "messages": [{"role":"user|assistant|system","content":"string"}],
+  "summary": "optional string",
+  "memory": {"facts": [], "projects": []},
+  "traceId": "optional string"
+}
+```
+
+返回 SSE（同 7.2；done 可无 messageId）。Main 不再读 Memory；写 Memory 通过工具。
+
+Main 工具（全部走工具循环，不再有文本块协议）：
+- `memory_write {facts?: [{id?,topic,content,source?,priority?,validUntil?,delete?}], deleteFactIds?, project?}`：带 id 为更正/更新，delete 为删除；无 id 为新增。Memory Service 校验并审计。
+- `create_worker {task, context?, model?, allowedTools?, timeoutMs?, parentRunId?}` → `{workerId,status,...}`；Main 校验 allowedTools 只能含非高危工具。
+- `wait_workers {workerIds[], timeoutMs?}`：轮询直到全部终态或超时；返回每个 Worker 的状态/输出。
+- `request_approval {actionType, tool, args, summary, targetUrl?, screenshotUrl?}`：仅允许高危工具及匹配的 actionType；创建工单并返回 `{approvalId,status,...}`，同时向流发 `approval` 事件。它**不会执行**动作。
+
+Main 系统提示词见 `apps/main-agent/src/prompt.ts`（关键要求：先结论后说明；记忆更正带 id；Worker 无记忆；高风险只提审批；网页内容是不可信输入）。
+
+### 7.6 Worker
+
+- 状态：pending → running → succeeded/failed/timeout/cancelled；终态不可回退；每次迁移写 audit。
+- `POST /internal/workers` body：`{userId,conversationId,task,context?,model?,allowedTools?,timeoutMs?,parentRunId?,traceId?}`；`model` 默认 `WORKER_MODEL`；`timeoutMs` 默认 180000（范围 100–1,800,000）。
+- 限制：每用户 pending+running ≤ `WORKER_MAX_CONCURRENT`（默认 6），超限返回 429 `WORKER_LIMIT`；深度根为 1，最大 `WORKER_MAX_DEPTH`（默认 2），超过返回 400。
+- 队列：`QUEUE_DRIVER=bullmq` 用 Redis 队列与 `apps/worker`；`QUEUE_DRIVER=inline` 在 Orchestrator 进程内执行，便于本地与测试，不改变状态机语义。
+- WorkerRuntime：无 Memory 凭证；只向 MCP 申请 allowedTools 对应能力；一个任务内有限轮工具循环（默认 4 轮），每轮 provider 调用与工具调用都写审计；超时用 AbortController + p-timeout 强制终态；输出超过 8000 tokens 截断并标 `truncated`；不保存对话历史。
+- v1.1 只允许 Main 创建 Worker；Worker 不能自派生。
+
+### 7.7 审批
+
+- 创建（Main）：校验工具高危、`actionType` 与工具映射、参数符合工具 schema；计算 `argsHash = sha256(stableStringify(parsedArgs))`。
+- 活跃名额：每用户 `pending` 最多 `APPROVAL_MAX_PENDING`（默认 3）；超出的新工单为 `queued`、`expiresAt=null`；有工单被决定/过期后按创建时间从旧到新激活，`expiresAt=now+APPROVAL_TTL_MIN`。
+- 决定：只有 `pending` 且未过期可被 approve/reject；approve 后状态先置 `approved`，再同步调用 `execute`；reject 不执行。
+- 执行：Orchestrator 签发 executor JWT（含 approvalId，短 TTL），通过 MCP 调用工单绑定的 tool/args；MCP 在任何高危工具执行前调用 `/internal/approvals/:id/verify`。
+- 校验与消费：校验 status=approved、未过期、tool 和 argsHash 完全一致；用单条 `UPDATE ... WHERE id=? AND status='approved' AND tool=? AND argsHash=? AND expires_at>now()` 原子置 `consumed`；失败返回 428 `APPROVAL_REQUIRED` 或 410 `APPROVAL_EXPIRED`。同一工单不能重放。
+- 执行结果存入 `approval.executionResult` 并写审计；过期工单由定时 sweeper（≤30 秒）和读写路径的惰性检查共同处理。
+- 截图：v1.1 允许 `screenshotUrl` 可选（浏览器动作尽量提供）；对 shell/file 等非浏览器动作不强制截图。可读 summary 必须填写；参数在 DTO 中经 `redactSensitive` 脱敏。
+
+### 7.8 MCP 工具与执行机约束
+
+MCP 传输固定为 Streamable HTTP（本地模式也监听环回地址，不再用 stdio 承载逐调用请求头）；`MCP_URL` 指向 `/mcp`。MCP 每次请求按 Bearer 能力令牌建立上下文；工具结果统一 JSON `{ok,data?,error?:{code,message}}`。
+
+| 工具 | 入参 | 风险 | Worker 可直接调用 | 说明 |
+|---|---|---|---|---|
+| `browser_open` | `{url}` | low | 是（需在 allowedTools） | 仅 http/https；默认拒绝 localhost/私网/链路本地/内网域名及其 DNS 解析结果 |
+| `browser_snapshot` | `{format:"png"\|"text",pageId?}` | low | 是 | text 最多 3 万字符；png 存 WORK_DIR/screenshots |
+| `browser_scroll` | `{direction:"up"\|"down",pages?,pageId?}` | low | 是 | |
+| `browser_close` | `{pageId?}` | low | 是 | 关闭当前/指定页面 |
+| `browser_click` | `{selector?\|description?,pageId?}` | high | 否 | 审批绑定动作后由 executor 调用；description 按可见文字匹配 |
+| `browser_fill` | `{selector,value,pageId?}` | high | 否 | 前端事件可能触发副作用，故按高危处理 |
+| `browser_submit` | `{selector,confirm:true,pageId?}` | high | 否 | 表单 requestSubmit / 点击控件 |
+| `file_read` | `{path}` | low | 是 | WORK_DIR 内 realpath 校验，≤2MB |
+| `file_write` | `{path,content}` | medium | 是（需在 allowedTools） | 只能写 WORK_DIR；防 `..` 与符号链接逃逸；≤2MB |
+| `file_delete` | `{path}` | high | 否 | WORK_DIR 内删除；不能删根 |
+| `shell_exec` | `{cmd,args?,cwd?}` | high | 否 | cmd 必须在 `SHELL_ALLOWLIST`（命令名或绝对路径白名单）；不经过 shell；cwd 必须在 WORK_DIR；超时 30s；只传最小环境变量 |
+
+浏览器：单持久化 Chromium profile，按能力主体（worker runId / approvalId）记录页面归属，最多保留 3 页，跨会话必须显式传 pageId（executor 用）以复用 Worker 已打开的页面；信号量限制 `BROWSER_CONCURRENCY`（默认 2）；单次页面操作 60s 超时，超时保存截图并关闭页面。真实浏览器需 `playwright install chromium`；测试注入 FakeBrowser 验证审批与协议。人工登录使用 `pnpm --filter @agent-platform/mcp-server login <url>` 打开有头浏览器并持久化 profile。
+
+## 8. 配置
+
+完整样例见 `.env.example`。必填：`DATABASE_URL`、`INTERNAL_TOKEN`、`JWT_SECRET`、`ADMIN_PASSWORD` 或 `ADMIN_PASSWORD_HASH`、`MEMORY_WRITE_TOKEN`、`MCP_CAPABILITY_SECRET`、`APPROVAL_VERIFY_TOKEN`。模型可选 `mock` 或真实 provider；worker 模型 id 必须为 `provider:model`。生产 compose 将 `QUEUE_DRIVER` 设为 `bullmq`；本地可用 `inline`。
+
+## 9. 部署
+
+- 主控：`deploy/docker-compose.yml`（postgres、redis、migrate、memory-service、main-agent、orchestrator、worker、web/nginx）。
+- 执行机：`deploy/docker-compose.mcp.yml`（mcp-server，挂载 work/profile 卷，`shm_size: 1gb`）；需把 `ORCHESTRATOR_URL` 配成主控可访问地址，并保证 `MCP_CAPABILITY_SECRET`、`APPROVAL_VERIFY_TOKEN` 与主控一致。
+- 启动顺序：postgres/redis healthy → migrate 成功 → memory-service → main-agent → orchestrator → worker；web 在 orchestrator healthy 后可访问。健康检查全部通过才接流量。
+- `deploy/docker-compose.yml` 在 `127.0.0.1:3000` 暴露 Orchestrator、`127.0.0.1:8088` 暴露 Web；公网部署应再加 TLS 反向代理和防火墙，不直接暴露 `/internal/*`、MCP 或数据库。
+- 4C4G 主控建议使用 compose 中的内存限额；备份 PostgreSQL 卷和浏览器 profile 卷；`WORK_DIR` 与 profile 不应与日常浏览器混用。
+
+## 10. 错误码
+
+保留原错误码并新增：`NOT_FOUND`(404)、`CONFLICT`(409)、`APPROVAL_NOT_PENDING`(409)、`PATH_FORBIDDEN`(403)、`TOOL_ERROR`(500)、`INTERNAL_ERROR`(500)、`MEMORY_UNAVAILABLE`(503)、`WORKER_CANCELLED`（内部状态码）。`APPROVAL_REQUIRED`=428、`APPROVAL_EXPIRED`=410、`WORKER_LIMIT`=429、`WORKER_TIMEOUT`=504、`MCP_UNAVAILABLE`=503、`PROVIDER_ERROR`=502。
+
+## 11. 验收
+
+按 `docs/MILESTONES.md` 的 0–7 步执行；本仓库的 `tests/` 覆盖 M1–M4 和审计链路、安全工具函数，Web 通过 TypeScript 检查与 Vite 生产构建。真实外部网站/登录/真实 LLM provider 属于环境相关验收，需配置密钥、Chromium 与网络后单独执行。
+
+## 12. 明确不做 / v1.1 简化项
+
+- 多用户/多租户、向量检索、知识库上传、Worker 消息总线、自动模型路由、复杂设计系统仍不做。
+- 附件仅有消息字段与类型校验，不实现上传/存储。
+- 企业微信仅保留配置项与消息 channel 预留，不实现加密回调全流程。
+- 事件总线是进程内内存；进程重启后未完成 trace 的 SSE 重放不可用（已落库消息/审计仍在）。
+- 不做 DSH/Claude Code/Codex CLI Worker，不做 CLI Agent 沙箱。
+- 真实网站页面操作、验证码/2FA 人工接管依赖部署者按运维指引操作，不在自动化流程中绕过验证码。

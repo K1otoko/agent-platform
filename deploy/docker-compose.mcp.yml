@@ -1,0 +1,46 @@
+name: agent-platform-mcp
+
+services:
+  mcp-server:
+    image: agent-platform-mcp:local
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.mcp
+      args:
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org}
+        PLAYWRIGHT_DOWNLOAD_HOST: ${PLAYWRIGHT_DOWNLOAD_HOST:-https://cdn.playwright.dev}
+    environment:
+      PORT: 8080
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      WORK_DIR: /data/work
+      BROWSER_PROFILE_DIR: /data/chrome-profile
+      BROWSER_CONCURRENCY: ${BROWSER_CONCURRENCY:-2}
+      BROWSER_HEADLESS: ${BROWSER_HEADLESS:-true}
+      BROWSER_ALLOW_PRIVATE_NETWORK: ${BROWSER_ALLOW_PRIVATE_NETWORK:-false}
+      SHELL_ALLOWLIST: ${SHELL_ALLOWLIST:-}
+      # Browser binaries are installed at image build time; keep the mirror setting usable for
+      # later in-container Playwright operations too.
+      PLAYWRIGHT_DOWNLOAD_HOST: ${PLAYWRIGHT_DOWNLOAD_HOST:-https://cdn.playwright.dev}
+      # Must match the control host:
+      MCP_CAPABILITY_SECRET: ${MCP_CAPABILITY_SECRET:?MCP_CAPABILITY_SECRET is required}
+      APPROVAL_VERIFY_TOKEN: ${APPROVAL_VERIFY_TOKEN:?APPROVAL_VERIFY_TOKEN is required}
+      # Reachable address of the control host, e.g. http://203.0.113.10:3000
+      ORCHESTRATOR_URL: ${ORCHESTRATOR_URL:?ORCHESTRATOR_URL is required}
+    ports:
+      # IPv4 only. The host DOCKER-USER firewall and cloud firewall restrict this port to the core host.
+      - "${MCP_BIND_IP:-0.0.0.0}:8080:8080"
+    volumes:
+      - mcp-work:/data/work
+      - chrome-profile:/data/chrome-profile
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    shm_size: 1gb
+    mem_limit: 1536m
+
+volumes:
+  mcp-work:
+  chrome-profile:

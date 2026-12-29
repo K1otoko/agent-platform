@@ -1,0 +1,14 @@
+node_modules
+**/node_modules
+**/dist
+.pnpm-store
+.pnpm-cache
+.pnpm-state
+.tmp
+.env
+.env.*
+!.env.example
+data
+coverage
+apps/web/dist
+packages/db/src/generated

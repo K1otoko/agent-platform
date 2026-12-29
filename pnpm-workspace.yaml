@@ -1,0 +1,21 @@
+packages:
+  - apps/*
+  - packages/*
+  - mcp-server
+nodeLinker: hoisted
+storeDir: .pnpm-store
+cacheDir: .pnpm-cache
+stateDir: .pnpm-state
+strictPeerDependencies: false
+autoInstallPeers: true
+minimumReleaseAgeExclude:
+  - '@ai-sdk/gateway@3.0.260'
+  - ai@6.0.355
+  - bullmq@6.9.6
+allowBuilds:
+  '@embedded-postgres/windows-x64': true
+  '@embedded-postgres/linux-x64': true
+  '@prisma/engines': true
+  esbuild: true
+  msgpackr-extract: true
+  prisma: true
