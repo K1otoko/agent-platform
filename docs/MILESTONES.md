@@ -2,7 +2,7 @@
 
 > 原则：每一步都有可执行的验收，未通过不进入下一步。状态会随着实现更新。
 >
-> **当前状态（2026-12-29）**：除 v1.1 明确暂缓的企业微信完整回调外，第 0–7 步全部完成；24 个测试在真实 PostgreSQL 16 上通过，Web 类型检查与 Vite 生产构建通过。生产三机已部署并验收：<https://xpeach.top>（当前 mock provider），详见 [DEPLOYMENT.md](DEPLOYMENT.md)。
+> **当前状态（2026-12-30）**：除 v1.1 明确暂缓的企业微信完整回调外，第 0–7 步全部完成；24 个测试在真实 PostgreSQL 16 上通过，Web 类型检查与 Vite 生产构建通过。生产三机已部署并验收：<https://xpeach.top>（当前 mock provider）。GitHub 私有仓库与 Actions 自动部署也已通过端到端验收，详见 [DEPLOYMENT.md](DEPLOYMENT.md)。
 > 生产已实际运行 BullMQ、Redis、PostgreSQL、真实 Chromium，并通过 MCP 完成 `browser_open`/`browser_close`；本地自动化测试仍使用 inline 队列与 FakeBrowser。
 
 ## 第 0 步：修订规格与冻结决策
@@ -100,6 +100,8 @@
 - [x] 公网 HTTPS 登录、Mock 偏好记忆召回（SSE done）、BullMQ 双 Worker 汇总（2 条 succeeded）
 - [x] Orchestrator 内部探针 db/memory/mcp/redis 全 ok；MCP 鉴权、工具列表、真实百度页面打开/关闭
 - [x] 验收测试会话/偏好/Worker 记录/审计已清理，交付数据库为空
+- [x] GitHub 私有仓库 <https://github.com/K1otoko/agent-platform>：初始化、GitHub Actions CI/CD、Secret `DEPLOY_SSH_PRIVATE_KEY`
+- [x] GitHub Actions 运行 #2 全绿：verify → deploy-exec → deploy-core → deploy-gateway；公网 HTTPS 200
 - [ ] 真实模型 API Key 配置与端到端验收（当前仅 mock）
 - [ ] 数据库自动备份/监控告警、内部链路 TLS 或私有网络
 - [ ] 复核并清理执行机原有 TCP 5432 全来源放行、核心机未使用的 80/443 云规则

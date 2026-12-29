@@ -265,6 +265,7 @@ pkill -f '^python3 -m http.server 18080'
 - 验收创建的 2 个测试会话、1 条测试偏好、2 条 Worker 记录及 12 条关联审计已全部清理，
   交付数据库为空。
 - 云防火墙和 `DOCKER-USER` 已按上述来源限制；“网关 → 执行机 8080”未授权测试超时。
+- GitHub Actions（2026-12-30）：私有仓库 `K1otoko/agent-platform` 已初始化；`main` 推送触发的 CI/CD 运行中 verify（含 24 项测试）、deploy-exec、deploy-core、deploy-gateway 全部成功，流水线最终公网 HTTPS 检查通过。
 
 ## 9. 已知限制/后续建议
 
