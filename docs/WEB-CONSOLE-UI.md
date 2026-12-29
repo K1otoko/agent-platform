@@ -1,6 +1,6 @@
 # Web Console UI — 双入口改造（2026-12-30）
 
-> 状态：已实现并通过浏览器 E2E；随 `feat/web-console-ui` 合并 `main` 后自动部署到 <https://xpeach.top>。
+> 状态：已实现并通过浏览器 E2E；**已合并 `main`（`15f914c`）并于 2026-12-30 03:43 部署到生产 <https://xpeach.top>**；生产只读 smoke 14/14 通过。
 > 本文档记录界面结构、后端补充接口、验收方式与已知边界。硬约束（P1–P4、凭证分离、DSH 受限 profile、Bot 无平台权限）未改变。
 
 ## 1. 目标与结果
@@ -119,7 +119,7 @@ pnpm e2e:web
 
 - `WEB_E2E_MODE=full`：**28/28 步通过**。覆盖：登录页与错误密码、共享会话进入 `/admin`、真实对话发送与 SSE、内嵌审批卡、审批确认弹窗焦点陷阱/Esc/取消/拒绝、记忆写入与召回回答、本轮上下文 Sheet、命令面板、会话切换、管理端概览真实统计/健康、待办工单内部跳转、管理端审批弹窗/拒绝、来源会话纯文本、记忆搜索/编辑/删除/新建/主题筛选、项目创建/暂停/激活、审计筛选/搜索/详情/复制 Trace/JSON 导出、Bot 启停/编辑/校验失败/创建、设置只读、管理端命令面板与快捷键、深浅色持久化、390px 移动端抽屉与无横向溢出、无效 token 401 清会话、退出登录、无控制台/页面错误、无跨端链接/按钮/文案断言。
 - `WEB_E2E_MODE=smoke`：**14/14 步通过**（同一本地栈）。只读覆盖对话首页/已有会话/上下文、管理端全部页面、命令面板、移动端、登录失败与 401、退出登录。
-- 生产 `smoke` 于部署后执行，结果记录在 `AGENTS.md` §0 与发布记录中。
+- **生产只读 smoke（2026-12-30）**：`WEB_E2E_BASE_URL=https://xpeach.top WEB_E2E_MODE=smoke` **14/14 步通过**，覆盖 `/` 与 `/admin` 登录、已有会话与上下文 Sheet、命令面板、管理端全部页面、深浅色、390px 移动端、登录失败/401 清会话、退出登录、无跨端入口、无控制台错误。生产概览真实数据：DSH Main 在线（runtime `dsh`）、Memory Service/Redis/执行机 MCP/PostgreSQL 正常、Queue `bullmq`、Bot 2/2 在线；部署后 orchestrator 容器时区 `CST +0800`。域名与资产：`/` 与 `/admin` 均返回新 SPA HTML（`index-UYID6l5-.js` / `index-BY8OxVfS.css`）。本轮不创建/批准生产高风险动作，审批执行继续由既有集成测试覆盖。
 
 本地 `full` 的限制：本地栈没有执行机 MCP，因此交互式审批验证确认弹窗/取消/拒绝，不确实执行 approve；`approve → verify → consume` 与一次性执行由 `tests/approval-mcp.test.ts`、`tests/bots.test.ts` 在集成测试中覆盖。生产验收只做只读 smoke 与健康检查，不在生产创建/批准高风险动作。
 

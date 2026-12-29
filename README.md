@@ -4,7 +4,7 @@
 
 - **当前生产已部署并启用 DSH Main**：<https://xpeach.top>（`agent-gateway` → `agent-core` → `agent-exec`，核心机 `MAIN_RUNTIME=dsh`，真实 DeepSeek Key 已配置；`MAIN_PROVIDER=mock` 仅保留为旧 API 回退配置）。生产拓扑、入口凭据位置、防火墙、运维命令、验收记录与已知限制见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)。
 - **V1 DSH Main + DSH Bot 已部署到生产并完成真实 Key 验收（2026-12-30）**：`main` `9ec3e28` 经首次 GitHub Actions 全链路部署；真实 DSH 对话、记忆跨会话、`dsh-researcher` 真实浏览器调研（BullMQ + 执行 MCP）与审批拦截均通过。配置、安全边界、验收记录与回退见 [docs/BOT-PLATFORM-V1.md](docs/BOT-PLATFORM-V1.md)；高并发/长时间压测与 Codex/Claude Runtime 尚未完成。
-- **双入口 Web Console 改造（2026-12-30）**：`/` 对话端与 `/admin` Owner Console 管理后台成为两个独立入口，共用登录会话与主题，**不提供对话↔管理端链接、按钮或跳转**。管理端接入真实概览、审批、记忆、审计、Bot 编队与只读运行时页面；全量 45/45 测试、`pnpm build` 与浏览器 E2E（本地 full 28/28、smoke 14/14）通过。详见 [docs/WEB-CONSOLE-UI.md](docs/WEB-CONSOLE-UI.md)。
+- **双入口 Web Console 改造（2026-12-30，已发布）**：`/` 对话端与 `/admin` Owner Console 管理后台成为两个独立入口，共用登录会话与主题，**不提供对话↔管理端链接、按钮或跳转**。管理端接入真实概览、审批、记忆、审计、Bot 编队与只读运行时页面；全量 45/45 测试、`pnpm build` 与浏览器 E2E（本地 full 28/28、smoke 14/14）通过。已合并 `main`（`15f914c`）并部署到生产；生产只读 smoke 14/14 通过（DSH Main 在线、Memory/Redis/执行机 MCP/PostgreSQL 正常）。详见 [docs/WEB-CONSOLE-UI.md](docs/WEB-CONSOLE-UI.md)。
 - **GitHub 私有仓库**：<https://github.com/K1otoko/agent-platform>。`main` 分支推送后由 GitHub Actions 自动完成校验与三机部署；PR 只运行校验，不部署。
 - 原始文档未改动；修订后的规格在 [docs/AGENT-PLATFORM-SPEC.md](docs/AGENT-PLATFORM-SPEC.md)。
 - 评审问题逐条处置见 [docs/DECISIONS.md](docs/DECISIONS.md)。

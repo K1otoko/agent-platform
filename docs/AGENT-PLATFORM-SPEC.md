@@ -355,5 +355,5 @@ Codex/Claude Code Runtime（仅 schema 登记，创建/更新/派发时拒绝）
 - 后端补充：`GET /api/admin/overview`、`GET /api/admin/bots`、`GET /api/audit?limit&traceId&actor&action`；`AdminService`、`BotService.listAll()`；既有 `/api/bots`、`/internal/bots` 仍只返回 enabled。管理端接口均需登录；概览计数按 `userId`，审计/Bot 为系统级；健康探测 1500ms 并行且不返回内部 URL/密钥。
 - 安全边界不变：Main 仍是唯一记忆写入者与审批申请者；Bot 仍无平台 MCP/Memory/审批权；批准执行仍由 Orchestrator 校验并原子消费；设置页只读，无密钥/策略写入口。管理端 API 目前依赖单管理员登录假设，多用户前需补 owner 角色。
 - 质量修复：IME 组合键保护、失败审计识别（`errorCode`/failed/timeout）、快捷键不抢占输入、切页滚动、审批弹窗 `pending` 约束、加载错误态、长文本溢出/侧栏换行、移除死跨端样式/文案、破坏性确认默认聚焦取消、深色危险按钮对比度、平板审计列与移动端抽屉可聚焦/提示。Orchestrator 核心 compose 默认 `TZ=Asia/Shanghai` 对齐“今日”统计。
-- 测试：`tests/admin-api.test.ts` 7 个用例；全量 45/45；`pnpm build` 通过。浏览器 E2E：`scripts/web-e2e/run.mjs` + `pnpm e2e:web`（默认只读 `smoke`；`full` 仅回环一次性栈）；本地 full 28/28、smoke 14/14；生产部署后执行只读 smoke。详见 [WEB-CONSOLE-UI.md](WEB-CONSOLE-UI.md)。
+- 测试：`tests/admin-api.test.ts` 7 个用例；全量 45/45；`pnpm build` 通过。浏览器 E2E：`scripts/web-e2e/run.mjs` + `pnpm e2e:web`（默认只读 `smoke`；`full` 仅回环一次性栈）；本地 full 28/28、smoke 14/14；**已合并 `main`（`15f914c`）并部署，2026-12-30 03:43 生产新资源上线，生产只读 smoke 14/14 通过（DSH Main 在线、Memory/Redis/执行机 MCP/PostgreSQL 正常、Queue `bullmq`、Bot 2/2 在线）**。详见 [WEB-CONSOLE-UI.md](WEB-CONSOLE-UI.md) 与 [DEPLOYMENT.md](DEPLOYMENT.md) §11。
 - 不改变 v1.1 不做项；Arco 依赖暂保留但未使用；E2E 暂未纳入 CI。

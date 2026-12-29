@@ -340,5 +340,5 @@ pkill -f '^python3 -m http.server 18080'
   ```
 
   脚本为只读 `smoke`，覆盖 `/` 与 `/admin` 登录、共享会话、真实概览/审批/记忆/审计/Bot/设置渲染、命令面板、移动端抽屉、401 清理与退出登录，并断言无跨端链接/按钮/跳转、无横向溢出、无控制台错误。
-- **验收结果**：生产部署与只读 smoke 结果记录在 `AGENTS.md` §0 与本次发布记录（网关 `/admin` 应返回 SPA HTML；管理员登录后概览显示真实健康状态、`DSH Main` 在线、`MCP`/`Redis` 正常）。
+- **验收结果（2026-12-30 已通过）**：`main` `15f914c` 推送触发流水线，产物依次生效——执行机 MCP 镜像 03:35:40；核心镜像 03:39:55、容器 03:42 重建为 healthy，orchestrator 容器 `TZ=CST +0800`；网关 `/var/www/agent-platform/index.html` 03:43 更新为 `index-UYID6l5-.js` / `index-BY8OxVfS.css`，`/` 与 `/admin` 均返回新 SPA HTML（JS/CSS 资源类型正确）。对 `https://xpeach.top` 运行只读 `pnpm e2e:web`（`smoke`）**14/14 步通过**；生产概览真实数据：DSH Main 在线（runtime `dsh`）、Memory Service/Redis/执行机 MCP/PostgreSQL 正常、Queue `bullmq`、Bot 2/2 在线；无跨端链接/按钮、无横向溢出、无控制台错误；审批/记忆/审计等页面只读查看正常。本轮未在生产创建或批准高风险动作。
 - **回退**：仅 UI 问题时可回退到上一版 `main` 提交并重新走流水线（或从 Actions artifact 恢复上一版 Web 静态目录）；orchestrator 新增接口向后兼容，旧前端不依赖它们。核心机若因 `TZ` 默认值产生运维疑问，可移除该环境变量并仅重建 orchestrator。不要在线上直接手改或删除生产数据库/审批数据。
